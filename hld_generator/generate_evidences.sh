@@ -25,6 +25,10 @@
 # Cloud Shell CLI integration (from the hld_generator directory):
 #   python3 -m app.cli --list
 #   python3 -m app.cli --management-group <ID> [--subscription <ID> ...]
+#   python3 -m app.cli --reuse-inventory [--subscription <ID> ...]
+#   Reuse renders the imported inventory offline: no Azure login, subscription
+#   discovery, hierarchy refresh, model calls or telemetry. The saved inventory
+#   supplies customer scope; --subscription optionally selects IDs from that file.
 #   The CLI defaults to all subscriptions visible in the current tenant. It
 #   does not restrict inventory to the supplied Management Group. Its hierarchy
 #   is queried independently and requires management-group read permission. The script's
@@ -43,6 +47,8 @@
 #   Proposed Solution includes eight local Azure-icon reference designs.
 #   All embedded diagrams use centered Word paragraphs.
 #   Official SVG assets are bundled in assets/azure_icons; preserve that folder.
+#   Actual Network Design diagrams reuse these icons for VNets and collected
+#   private endpoints, firewalls and Bastion hosts; no absent services are added.
 #   Icon source/usage: https://learn.microsoft.com/azure/architecture/icons/
 #   Reference: https://learn.microsoft.com/azure/architecture/networking/architecture/hub-spoke
 #   Generated DOCX, PNG, inventory, discovery and error files go into the
@@ -119,9 +125,9 @@ source "$ENV_FILE" || {
 set +a
 fi
 CLI_ACCOUNT_SCOPE=0
-if [[ "${4:-}" == "--account-visible" ]]; then
+if [[ "${4:-}" == "--account-visible" || "${4:-}" == "--inventory-only" ]]; then
     if [[ "$#" -ne 5 || -z "$5" ]]; then
-        echo "ERROR: --account-visible requires a non-empty subscription ID list." >&2
+        echo "ERROR: $4 requires a non-empty subscription ID list." >&2
         exit 1
     fi
     CLI_ACCOUNT_SCOPE=1
@@ -136,6 +142,23 @@ if [[ "${4:-}" == "--account-visible" ]]; then
             "$HLD_PYTHON" "$@"
         }
     fi
+    if [[ "${4:-}" == "--inventory-only" ]]; then
+        REUSE_INVENTORY=1
+    fi
+    OFFLINE_REUSE=0
+    if [[ "${REUSE_INVENTORY:-0}" == "1" ]]; then
+        OFFLINE_REUSE=1
+        DISCOVERY_ENABLED=0
+        MODEL_ENRICHMENT_ENABLED=0
+        FOUNDRY_IMAGE_GENERATION_ENABLED=0
+        APPLICATIONINSIGHTS_CONNECTION_STRING=""
+        if [[ "$CLI_ACCOUNT_SCOPE" != "1" ]]; then
+            unset SUBSCRIPTION_IDS
+        fi
+        export DISCOVERY_ENABLED MODEL_ENRICHMENT_ENABLED FOUNDRY_IMAGE_GENERATION_ENABLED
+        export APPLICATIONINSIGHTS_CONNECTION_STRING REUSE_INVENTORY
+    fi
+    export OFFLINE_REUSE
 fi
 export CLI_ACCOUNT_SCOPE
 MODEL_ENRICHMENT_ENABLED="${MODEL_ENRICHMENT_ENABLED:-${AGENT_ENRICHMENT_ENABLED:-1}}"
@@ -179,6 +202,7 @@ root.mkdir(parents=True, exist_ok=True)
 print(output)
 ' "$OUTPUT")" || exit 1
 
+if [[ "$OFFLINE_REUSE" != "1" ]]; then
 if ! command -v az >/dev/null 2>&1; then
 echo "ERROR: Azure CLI (az) is required."
 exit 1
@@ -190,6 +214,7 @@ if ! az extension show --name resource-graph >/dev/null 2>&1; then
         echo "WARNING: Could not install the Azure Resource Graph extension."
         echo "WARNING: ARG-backed inventory will use Azure CLI fallbacks where available."
     fi
+fi
 fi
 
 ensure_foundry_python_dependencies() {
@@ -266,6 +291,7 @@ echo "ERROR: Template not found: $TEMPLATE"
 exit 1
 fi
 
+if [[ "$OFFLINE_REUSE" != "1" ]]; then
 echo "Checking Azure login..."
 if [[ "$CLI_ACCOUNT_SCOPE" == "1" ]]; then
     if ! az account show >/dev/null 2>&1; then
@@ -322,12 +348,17 @@ else
 fi
 fi
 fi
+fi
 
 DISCOVERY="$HLD_TEMP_DIR/discovery.json"
 INVENTORY="$HLD_TEMP_DIR/inventory.json"
 RESOURCES="$HLD_TEMP_DIR/resources.json"
 
-echo "Discovering Management Group hierarchy: $MG_ID"
+if [[ "$OFFLINE_REUSE" == "1" ]]; then
+    echo "Preparing hierarchy evidence from saved inventory (no Azure query)."
+else
+    echo "Discovering Management Group hierarchy: $MG_ID"
+fi
 
 export MG_ID DISCOVERY INVENTORY RESOURCES
 
@@ -341,7 +372,24 @@ from app.discovery.management_groups import get_management_group
 
 name = os.environ["MG_ID"]
 snapshot_file = os.environ.get("HLD_MG_HIERARCHY_FILE")
-if snapshot_file:
+if os.environ["OFFLINE_REUSE"] == "1":
+    from app.discovery.subscriptions import list_inventory_subscriptions
+    path = Path(os.environ["INVENTORY"])
+    if not path.is_file():
+        path = Path(os.environ["RESOURCES"])
+    data = json.loads(path.read_text(encoding="utf-8"))
+    list_inventory_subscriptions(data)
+    name = data.get("management_group_id") or name
+    evidence = data.get("management_group_hierarchy")
+    if evidence is None:
+        evidence = {
+            "status": "unavailable", "requested_management_group": name,
+            "error": "No hierarchy snapshot is stored in this inventory; offline reuse does not query Azure.",
+        }
+    if not isinstance(evidence, dict) or evidence.get("requested_management_group") != name:
+        raise ValueError("Saved hierarchy does not match the imported inventory's Management Group.")
+    evidence["source"] = "Saved inventory hierarchy snapshot"
+elif snapshot_file:
     evidence = json.loads(Path(snapshot_file).read_text(encoding="utf-8"))
     if evidence.get("requested_management_group") != name:
         raise ValueError("Provided hierarchy snapshot does not match the requested Management Group.")
@@ -2032,7 +2080,9 @@ output = Path(os.environ["OUTPUT"])
 data = json.loads(Path(os.environ["INVENTORY"]).read_text())
 hierarchy_evidence = json.loads(Path(os.environ["DISCOVERY"]).read_text(encoding="utf-8"))
 account_visible_fallback = data.get("discovery_scope") == "account_visible_fallback"
-if account_visible_fallback:
+if os.environ["OFFLINE_REUSE"] == "1":
+    discovery_scope_description = "subscriptions recorded in the supplied inventory, without live Azure validation"
+elif account_visible_fallback:
     discovery_scope_description = (
         "selected subscriptions visible to the signed-in Azure CLI identity; "
         "their membership beneath the requested Management Group was not verified"
@@ -5951,13 +6001,23 @@ if hierarchy_images:
         "this hierarchy are not claimed to belong to the requested Management Group."
     )
 else:
-    add_para(
+    message = (
         "Management Group hierarchy unavailable: "
         f"{hierarchy_evidence.get('error', 'No readable hierarchy was returned')}. "
-        "The supplied Management Group ID is context only, not verified hierarchy "
-        "evidence. The running identity needs Microsoft.Management/managementGroups/read "
-        "at the requested Management Group scope to retrieve its tree."
     )
+    if os.environ["OFFLINE_REUSE"] == "1":
+        message += (
+            "Offline reuse does not refresh hierarchy data. Recorded Management Group "
+            "paths remain in the tables below; a hierarchy diagram requires a snapshot "
+            "collected with the customer's Azure inventory."
+        )
+    else:
+        message += (
+            "The supplied Management Group ID is context only, not verified hierarchy "
+            "evidence. The running identity needs Microsoft.Management/managementGroups/read "
+            "at the requested Management Group scope to retrieve its tree."
+        )
+    add_para(message)
 add_para(
 "Subscriptions discovered from Azure:"
 if account_visible_fallback

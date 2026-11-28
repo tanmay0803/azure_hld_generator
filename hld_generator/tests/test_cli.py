@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -83,7 +84,7 @@ class CliTests(unittest.TestCase):
                 "--management-group", "mg", "--subscription", TWO.id,
             ])
         self.assertEqual(result, 1)
-        self.assertIn("not visible", error.getvalue())
+        self.assertIn("not available", error.getvalue())
         run.assert_not_called()
 
     def test_generator_failure_propagates_exit_status(self):
@@ -124,6 +125,47 @@ class CliTests(unittest.TestCase):
                             "--output", output,
                         ]), 1)
                     self.assertIn(message, error.getvalue())
+                run.assert_not_called()
+
+    def test_reuse_uses_imported_customer_scope_without_azure(self):
+        for filename, arguments in (
+            ("inventory.json", ["--reuse-inventory"]),
+            ("resources.json", []),
+        ):
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "temp").mkdir()
+                (root / "generate_evidences.sh").touch()
+                (root / "template_hld.docx").touch()
+                (root / "temp" / filename).write_text(json.dumps({
+                    "management_group_id": "customer-mg",
+                    "subscriptions": [
+                        {"subscription_id": ONE.id, "display_name": "Customer one"},
+                        {"subscription_id": TWO.id, "display_name": "Customer two"},
+                    ],
+                }), encoding="utf-8")
+                with patch("app.cli.ROOT", root), \
+                     patch.dict(os.environ, {"REUSE_INVENTORY": "1" if not arguments else "0"}), \
+                     patch("app.cli.list_subscriptions", side_effect=AssertionError("Must not call Azure")), \
+                     patch("app.cli.azure_cli_token", side_effect=AssertionError("Must not authenticate")), \
+                     patch("app.cli.subprocess.run", return_value=Mock(returncode=0)) as run, \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(arguments + ["--management-group", "old-mg"]), 0)
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[2], "customer-mg")
+                    self.assertEqual(command[-2:], ["--inventory-only", f"{ONE.id},{TWO.id}"])
+                    self.assertEqual(main(arguments + ["--subscription", TWO.id]), 0)
+                    self.assertEqual(run.call_args.args[0][-1], TWO.id)
+
+    def test_reuse_missing_inventory_fails_without_login(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("app.cli.ROOT", Path(directory)), \
+                 patch("app.cli.list_subscriptions") as subscriptions, \
+                 patch("app.cli.subprocess.run") as run, \
+                 contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(main(["--reuse-inventory"]), 1)
+                self.assertIn("Reuse requires", error.getvalue())
+                subscriptions.assert_not_called()
                 run.assert_not_called()
 
 

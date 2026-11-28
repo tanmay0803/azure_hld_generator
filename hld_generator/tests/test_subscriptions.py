@@ -5,6 +5,7 @@ from app.discovery.client import ArmError
 from app.discovery.subscriptions import (
     Subscription,
     list_subscriptions,
+    list_inventory_subscriptions,
     select_subscriptions,
 )
 
@@ -36,7 +37,7 @@ class SubscriptionTests(unittest.TestCase):
 
     def test_unavailable_or_invalid_selection_is_rejected(self):
         available = list_subscriptions(self.client)
-        with self.assertRaisesRegex(ValueError, "not visible"):
+        with self.assertRaisesRegex(ValueError, "not available"):
             select_subscriptions(available, [ID_UNKNOWN])
         with self.assertRaisesRegex(ValueError, "UUID"):
             select_subscriptions(available, ["not-a-subscription"])
@@ -49,6 +50,15 @@ class SubscriptionTests(unittest.TestCase):
         self.client.list_items.return_value = iter([item, item])
         with self.assertRaisesRegex(ArmError, "duplicate subscription"):
             list_subscriptions(self.client)
+
+    def test_inventory_subscription_ids_are_validated_without_azure(self):
+        item = {"subscription_id": ID_ONE.upper(), "display_name": "Customer", "state": "Enabled"}
+        self.assertEqual(list_inventory_subscriptions({"subscriptions": [item]}),
+                         [Subscription(ID_ONE, "Customer", "Enabled")])
+        for data in ({}, {"subscriptions": []}, {"subscriptions": [item, item]},
+                     {"subscriptions": [{"subscription_id": "invalid"}]}):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                list_inventory_subscriptions(data)
 
 
 if __name__ == "__main__":

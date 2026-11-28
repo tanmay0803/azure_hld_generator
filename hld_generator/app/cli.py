@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from app.discovery.client import ArmClient, ArmError
-from app.discovery.subscriptions import list_subscriptions, select_subscriptions
+from app.discovery.subscriptions import list_subscriptions, select_subscriptions, list_inventory_subscriptions
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,6 +54,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--list", action="store_true", help="List visible subscriptions.")
     parser.add_argument(
+        "--reuse-inventory", action="store_true",
+        help="Render temp/inventory.json (or resources.json) offline, without Azure or model calls.",
+    )
+    parser.add_argument(
         "--management-group",
         help="Management group whose hierarchy is queried; does not restrict subscription scope.",
     )
@@ -70,13 +74,35 @@ def main(argv: list[str] | None = None) -> int:
         help="Report filename inside hld_generator/temp (default: timestamped filename).",
     )
     args = parser.parse_args(argv)
-    if not args.list and not args.management_group:
-        parser.error("--management-group is required unless --list is used")
+    reuse = not args.list and (args.reuse_inventory or os.environ.get("REUSE_INVENTORY") == "1")
+    if not args.list and not args.management_group and not reuse:
+        parser.error("--management-group is required unless --list or --reuse-inventory is used")
     if args.list and args.subscription:
         parser.error("--subscription cannot be combined with --list")
+    if args.list and args.reuse_inventory:
+        parser.error("--reuse-inventory cannot be combined with --list")
 
     try:
-        available = list_subscriptions(ArmClient(azure_cli_token))
+        management_group = args.management_group
+        if reuse:
+            inventory = ROOT / "temp" / "inventory.json"
+            if not inventory.is_file():
+                inventory = ROOT / "temp" / "resources.json"
+            if not inventory.is_file():
+                raise ValueError("Reuse requires temp/inventory.json or temp/resources.json.")
+            data = json.loads(inventory.read_text(encoding="utf-8"))
+            available = list_inventory_subscriptions(data)
+            stored_group = data.get("management_group_id")
+            if stored_group is not None and (not isinstance(stored_group, str) or not stored_group.strip()):
+                raise ValueError("Inventory contains an invalid management_group_id.")
+            if stored_group:
+                if management_group and management_group != stored_group:
+                    print("Reuse uses the Management Group context recorded in the imported inventory.")
+                management_group = stored_group
+            if not management_group:
+                raise ValueError("Specify --management-group when the inventory has no Management Group context.")
+        else:
+            available = list_subscriptions(ArmClient(azure_cli_token))
         if args.list:
             for subscription in available:
                 print(f"{subscription.id}\t{subscription.state}\t{subscription.name}")
@@ -103,17 +129,18 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"Generator not found: {script}")
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        print(
-            f"Running the generator for {len(selected)} subscription(s). "
-            "Subscription scope remains account-visible; the management-group "
-            "hierarchy is queried separately.",
-            flush=True,
+        scope_message = (
+            "Offline reuse: subscriptions and Management Group context come from the saved inventory."
+            if reuse else
+            "Subscription scope remains account-visible; the management-group hierarchy is queried separately."
         )
+        print(f"Running the generator for {len(selected)} subscription(s). {scope_message}", flush=True)
         result = subprocess.run(
             [
-                "bash", str(script), args.management_group,
+                "bash", str(script), management_group,
                 str(args.template.resolve()), str(output.resolve()),
-                "--account-visible", ",".join(item.id for item in selected),
+                "--inventory-only" if reuse else "--account-visible",
+                ",".join(item.id for item in selected),
             ],
             check=False,
             env={

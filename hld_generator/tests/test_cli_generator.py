@@ -20,7 +20,8 @@ from app.diagrams import (
 )
 from app.discovery.management_groups import get_management_group
 from app.discovery.client import ArmError
-from app.reference_diagrams import DIAGRAMS, azure_icon, render_reference_diagram
+from app.reference_diagrams import DIAGRAMS, render_reference_diagram
+from app.azure_icons import azure_icon
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,7 +129,8 @@ class CliGeneratorTests(unittest.TestCase):
             "FOUNDRY_IMAGE_GENERATION_ENABLED=1\n"
             f"SUBSCRIPTION_IDS={TWO}\n"
             f"REUSE_INVENTORY={reuse}\n"
-            "DISCOVERY_TENANT_ID=other-tenant\n",
+            + ("APPLICATIONINSIGHTS_CONNECTION_STRING=must-not-send-imported-data\n" if reuse == "1" else "")
+            + "DISCOVERY_TENANT_ID=other-tenant\n",
             encoding="utf-8",
         )
         command = 'exec bash "$TEST_SCRIPT" "$@"'
@@ -136,7 +138,7 @@ class CliGeneratorTests(unittest.TestCase):
             [
                 find_bash(), "-c", command, "--", "test-mg",
                 str(ROOT / "template_hld.docx"), "report.docx",
-                "--account-visible", selected,
+                "--inventory-only" if reuse == "1" else "--account-visible", selected,
             ],
             cwd=root,
             env=environment,
@@ -146,7 +148,7 @@ class CliGeneratorTests(unittest.TestCase):
         )
         return result
 
-    def assert_report(self, root, result):
+    def assert_report(self, root, result, hierarchy=True):
         log_path = root / "az.log"
         log = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
@@ -154,9 +156,9 @@ class CliGeneratorTests(unittest.TestCase):
         self.assertIn("[Image] Disabled", result.stdout)
         self.assertIn("Subscriptions included: 1", result.stdout)
         document = Document(root / "temp" / "report.docx")
-        self.assertEqual(len(document.inline_shapes), 9)
+        self.assertEqual(len(document.inline_shapes), 9 if hierarchy else 8)
         self.assertTrue((root / "temp" / "report.standard-network.png").is_file())
-        self.assertTrue((root / "temp" / "report.management-groups-1.png").is_file())
+        self.assertEqual((root / "temp" / "report.management-groups-1.png").is_file(), hierarchy)
         self.assertFalse((root / "temp" / "report.dependencies-1.png").exists())
         expected_sections = {
             "Governance and Subscription Design": ("subscriptions", "governance"),
@@ -196,7 +198,7 @@ class CliGeneratorTests(unittest.TestCase):
         self.assertNotIn("Other subscription", cells)
         calls = [
             json.loads(line)
-            for line in (root / "az.log").read_text(encoding="utf-8").splitlines()
+            for line in log.splitlines()
         ]
         self.assertFalse(any(call and call[0] == "login" for call in calls))
         self.assertFalse(any(call[:2] == ["account", "management-group"] for call in calls))
@@ -234,7 +236,9 @@ class CliGeneratorTests(unittest.TestCase):
             (root / "temp").mkdir()
             (root / "temp" / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
             result = self.run_generator(directory, "1")
-            self.assert_report(root, result)
+            self.assert_report(root, result, hierarchy=False)
+            self.assertFalse((root / "az.log").exists(), "Offline reuse must not call az at all.")
+            self.assertIn("no Azure query", result.stdout)
             self.assertEqual(json.loads((root / "temp" / "inventory.json").read_text()), inventory)
 
     def test_fresh_discovery_includes_all_selected_subscriptions(self):
@@ -247,6 +251,31 @@ class CliGeneratorTests(unittest.TestCase):
                 {item["subscription_id"] for item in inventory["subscriptions"]},
                 {ONE, TWO},
             )
+
+    def test_reuse_imported_customer_and_saved_hierarchy_without_azure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "temp").mkdir()
+            imported_id = "9961487e-7de8-4e50-8b84-e9cf8ae61a38"
+            inventory = {
+                "management_group_id": "customer-mg",
+                "management_group_hierarchy": {
+                    "status": "available", "requested_management_group": "customer-mg",
+                    "tree": {"name": "customer-mg", "type": "Microsoft.Management/managementGroups", "properties": {"children": []}},
+                },
+                "subscriptions": [{"subscription_id": imported_id, "display_name": "Imported customer", "inventory": {}}],
+            }
+            path = root / "temp" / "inventory.json"
+            path.write_text(json.dumps(inventory), encoding="utf-8")
+            (root / "temp" / "discovery.json").write_text('{"requested_management_group":"old-customer"}', encoding="utf-8")
+            result = self.run_generator(directory, "1", selected=imported_id)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((root / "az.log").exists())
+            self.assertNotIn("[App Insights] Telemetry configured", result.stdout)
+            document = Document(root / "temp" / "report.docx")
+            self.assertEqual(len(document.inline_shapes), 9)
+            self.assertIn("Saved inventory hierarchy snapshot", "\n".join(p.text for p in document.paragraphs))
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), inventory)
 
     def test_reuse_rejects_missing_selected_subscription(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -407,9 +436,11 @@ class DiagramTests(unittest.TestCase):
         self.assertEqual(len(nodes[spoke.lower()]["services"]["Private endpoints"]), 1)
         with tempfile.TemporaryDirectory() as directory:
             original_text = ImageDraw.ImageDraw.text
-            with patch.object(ImageDraw.ImageDraw, "text", autospec=True, side_effect=original_text) as text_calls:
+            with patch.object(ImageDraw.ImageDraw, "text", autospec=True, side_effect=original_text) as text_calls, \
+                 patch("app.diagrams.azure_icon", wraps=azure_icon) as icons:
                 paths = render_network_topology([{"inventory": inventory}], Path(directory) / "report.docx")
             self.assertEqual(len(paths), 2)
+            self.assertEqual({call.args[0] for call in icons.call_args_list}, {"virtual-networks", "private-link"})
             rendered_text = "\n".join(call.args[2] for call in text_calls.call_args_list)
             self.assertNotIn("10.0.0.1", rendered_text)
             self.assertNotIn("/subscriptions/", rendered_text)

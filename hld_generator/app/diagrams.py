@@ -6,6 +6,8 @@ import re
 
 from PIL import Image, ImageDraw, ImageFont
 
+from app.azure_icons import azure_icon
+
 
 BLUE = "#0078D4"
 INK = "#183247"
@@ -109,9 +111,7 @@ def canvas(title: str, subtitle: str, height: int):
     return image, draw
 
 
-def box(draw, bounds, text: str):
-    draw.rounded_rectangle(bounds, radius=16, fill="white", outline=BLUE, width=3)
-    width = bounds[2] - bounds[0] - 30
+def wrapped_lines(draw, text: str, width: int):
     lines = []
     for paragraph in text.split("\n"):
         line = ""
@@ -135,6 +135,12 @@ def box(draw, bounds, text: str):
             else:
                 line = candidate
         lines.append(line)
+    return lines
+
+
+def box(draw, bounds, text: str):
+    draw.rounded_rectangle(bounds, radius=16, fill="white", outline=BLUE, width=3)
+    lines = wrapped_lines(draw, text, bounds[2] - bounds[0] - 30)
     x = (bounds[0] + bounds[2]) / 2
     y = (bounds[1] + bounds[3]) / 2 - len(lines) * 16
     for line in lines:
@@ -328,6 +334,38 @@ def network_topology(subscriptions: list[dict]) -> tuple[dict, dict]:
     return nodes, edges
 
 
+def network_box(image, draw, bounds, node):
+    draw.rounded_rectangle(bounds, radius=16, fill="white", outline=BLUE, width=3)
+    icon = azure_icon("virtual-networks")
+    image.paste(icon, (bounds[0] + 18, bounds[1] + 20), icon)
+    text_x = bounds[0] + 130
+    text_y = bounds[1] + 18
+    draw.text((text_x, text_y), "Virtual Network", font=SMALL_FONT, fill=INK)
+    text_y += 28
+    for line in wrapped_lines(draw, node["name"], bounds[2] - text_x - 15):
+        draw.text((text_x, text_y), line, font=FONT, fill=INK)
+        text_y += 30
+    draw.text((text_x, text_y), node["subscription"], font=SMALL_FONT, fill=INK)
+    if node["external"]:
+        draw.text((bounds[0] + 20, bounds[1] + 160), "Remote VNet not inventoried", font=SMALL_FONT, fill=INK)
+        return
+    service_icons = {
+        "Private endpoints": "private-link",
+        "Firewalls": "firewall",
+        "Bastion hosts": "bastion",
+    }
+    column_width = (bounds[2] - bounds[0] - 40) // 2
+    for index, (category, items) in enumerate(node["services"].items()):
+        x = bounds[0] + 20 + (index % 2) * column_width
+        y = bounds[1] + 150 + (index // 2) * 40
+        if category in service_icons:
+            badge = azure_icon(service_icons[category]).copy()
+            badge.thumbnail((28, 28), Image.Resampling.LANCZOS)
+            image.paste(badge, (x, y), badge)
+            x += 34
+        draw.text((x, y + 3), f"{category}: {len(items)}", font=SMALL_FONT, fill=INK)
+
+
 def render_network_topology(subscriptions: list[dict], output: Path) -> list[Path]:
     nodes, edges = network_topology(subscriptions)
     if not nodes:
@@ -346,15 +384,6 @@ def render_network_topology(subscriptions: list[dict], output: Path) -> list[Pat
     for offset in range(0, len(unlinked), 3):
         views.append((None, unlinked[offset:offset + 3]))
 
-    def node_text(identifier):
-        node = nodes[identifier]
-        lines = [f"VNet: {node['name']}", node["subscription"]]
-        if node["external"]:
-            lines.append("Remote VNet not inventoried")
-        else:
-            lines.extend(f"{category}: {len(items)}" for category, items in node["services"].items())
-        return "\n".join(lines)
-
     paths = []
     for root, neighbours in views:
         height = max(800, 300 + len(neighbours) * 350)
@@ -365,11 +394,11 @@ def render_network_topology(subscriptions: list[dict], output: Path) -> list[Pat
         )
         centre = (140 + height - 140) // 2
         if root:
-            box(draw, (50, centre - 200, 620, centre + 200), node_text(root))
+            network_box(image, draw, (50, centre - 200, 620, centre + 200), nodes[root])
         for index, neighbour in enumerate(neighbours):
             top = 140 + index * 350
             bounds = (970, top, 1550, top + 330) if root else (250, top, 1150, top + 330)
-            box(draw, bounds, node_text(neighbour))
+            network_box(image, draw, bounds, nodes[neighbour])
             if root:
                 edge = edges[tuple(sorted((root, neighbour)))]
                 target_y = top + 165

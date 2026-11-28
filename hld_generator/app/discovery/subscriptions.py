@@ -55,5 +55,28 @@ def select_subscriptions(
         return list(available)
     available_ids = {item.id for item in available}
     if selected - available_ids:
-        raise ValueError("Selected subscriptions are not visible to the signed-in user")
+        raise ValueError("Selected subscriptions are not available in the requested scope")
     return [item for item in available if item.id in selected]
+
+
+def list_inventory_subscriptions(data: dict) -> list[Subscription]:
+    """Read subscription identities from an imported inventory, without Azure access."""
+    if not isinstance(data, dict) or not isinstance(data.get("subscriptions"), list):
+        raise ValueError("Inventory must contain a subscriptions list.")
+    result = []
+    seen = set()
+    for item in data["subscriptions"]:
+        if not isinstance(item, dict):
+            raise ValueError("Inventory contains an invalid subscription entry.")
+        sid = _subscription_id(item.get("subscription_id"))
+        if sid in seen:
+            raise ValueError("Inventory contains duplicate subscription IDs.")
+        name = item.get("display_name", sid)
+        state = item.get("state", "Not recorded")
+        if not isinstance(name, str) or not isinstance(state, str):
+            raise ValueError("Inventory contains invalid subscription metadata.")
+        seen.add(sid)
+        result.append(Subscription(sid, name, state))
+    if not result:
+        raise ValueError("Inventory contains no subscriptions.")
+    return result
