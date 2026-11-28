@@ -1,0 +1,10 @@
+Source: Microsoft Azure Architecture Center, Azure Public Service Icons V25.
+https://learn.microsoft.com/en-us/azure/architecture/icons/
+https://arch-center.azureedge.net/icons/Azure_Public_Service_Icons_V25.zip
+
+Microsoft permits these icons in architectural diagrams, training materials,
+and documentation. Other rights are reserved by Microsoft.
+
+The SVGs are unmodified extracts from the official archive. Use each icon for
+its Azure product, with the product name nearby. Preserve aspect ratio. Do not
+crop, flip, rotate, distort, or use the icons to represent a different product.
