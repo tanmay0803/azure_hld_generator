@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-labelledby="title description">
+  <title id="title">HLD generator architecture</title>
+  <desc id="description">The command-line interface selects offline inventory or Azure discovery, then the report pipeline creates diagrams and a Word report.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#435b70"/>
+    </marker>
+    <style>
+      .bg { fill: #f4f8fc; }
+      .box { fill: white; stroke: #0078d4; stroke-width: 2; }
+      .optional { fill: #fffaf0; stroke: #b27b00; stroke-width: 2; stroke-dasharray: 8 5; }
+      .line { fill: none; stroke: #435b70; stroke-width: 3; marker-end: url(#arrow); }
+      .title { font: bold 29px sans-serif; fill: #183247; }
+      .heading { font: bold 19px sans-serif; fill: #183247; }
+      .text { font: 16px sans-serif; fill: #183247; }
+      .small { font: 14px sans-serif; fill: #435b70; }
+    </style>
+  </defs>
+  <rect class="bg" width="1200" height="760"/>
+  <text class="title" x="48" y="46">HLD generator: components and data flow</text>
+
+  <rect class="box" x="35" y="110" width="230" height="108" rx="12"/>
+  <text class="heading" x="55" y="143">User / terminal</text>
+  <text class="text" x="55" y="171">Python CLI arguments</text>
+  <text class="small" x="55" y="195">Choose discovery or reuse</text>
+
+  <rect class="box" x="320" y="110" width="250" height="108" rx="12"/>
+  <text class="heading" x="340" y="143">app.cli</text>
+  <text class="text" x="340" y="171">Select subscriptions</text>
+  <text class="small" x="340" y="195">Validate inputs; start Bash</text>
+
+  <rect class="box" x="35" y="300" width="230" height="123" rx="12"/>
+  <text class="heading" x="55" y="333">Azure discovery</text>
+  <text class="text" x="55" y="361">Azure CLI / ARM /</text>
+  <text class="text" x="55" y="384">Resource Graph</text>
+  <text class="small" x="55" y="408">Fresh runs only</text>
+
+  <rect class="box" x="320" y="300" width="250" height="123" rx="12"/>
+  <text class="heading" x="340" y="333">Saved inventory</text>
+  <text class="text" x="340" y="361">inventory.json or</text>
+  <text class="text" x="340" y="384">resources.json</text>
+  <text class="small" x="340" y="408">Reuse avoids live discovery</text>
+
+  <rect class="box" x="635" y="110" width="255" height="147" rx="12"/>
+  <text class="heading" x="655" y="143">Bash + embedded Python</text>
+  <text class="text" x="655" y="171">Validate, collect and classify</text>
+  <text class="text" x="655" y="195">Build Word report</text>
+  <text class="small" x="655" y="225">generate_evidences.sh</text>
+
+  <rect class="box" x="635" y="340" width="255" height="145" rx="12"/>
+  <text class="heading" x="655" y="373">Diagram renderers</text>
+  <text class="text" x="655" y="401">Pillow + Azure SVG icons</text>
+  <text class="text" x="655" y="425">Observed + proposed views</text>
+  <text class="small" x="655" y="455">PNG files saved locally</text>
+
+  <rect class="box" x="945" y="110" width="220" height="147" rx="12"/>
+  <text class="heading" x="965" y="143">Word report</text>
+  <text class="text" x="965" y="171">Template + python-docx</text>
+  <text class="text" x="965" y="195">Tables + text + images</text>
+  <text class="small" x="965" y="225">Saved in temp folder</text>
+
+  <rect class="optional" x="945" y="340" width="220" height="145" rx="12"/>
+  <text class="heading" x="965" y="373">Optional Foundry</text>
+  <text class="text" x="965" y="401">Model enrichment /</text>
+  <text class="text" x="965" y="425">image generation</text>
+  <text class="small" x="965" y="455">Disabled in offline reuse</text>
+
+  <path class="line" d="M265 164 H310"/>
+  <path class="line" d="M570 164 H625"/>
+  <path class="line" d="M150 218 V289"/>
+  <path class="line" d="M265 361 H310"/>
+  <path class="line" d="M445 300 V265 H610 V210 H625"/>
+  <path class="line" d="M762 257 V330"/>
+  <path class="line" d="M890 184 H935"/>
+  <path class="line" d="M890 385 H925 V250 H935"/>
+  <path class="line" d="M1055 340 V270"/>
+
+  <rect x="35" y="590" width="1130" height="110" rx="12" fill="#e7f2fa"/>
+  <text class="heading" x="55" y="623">Key distinctions</text>
+  <text class="text" x="55" y="651">Proposed diagrams are fixed examples; actual network and management-group diagrams use collected evidence.</text>
+  <text class="text" x="55" y="678">Dashed box = optional integration. No Copilot or AI model is needed for offline reuse.</text>
+</svg>

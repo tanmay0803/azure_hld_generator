@@ -1606,6 +1606,17 @@ for idx, s in enumerate(subs, 1):
         ]
         for inventory_key, resource_type in resource_types.items()
     }
+    vm_scale_sets = run_azure_cli_json(
+        sid, ["vmss", "list"], "VM scale set details"
+    )
+    if isinstance(vm_scale_sets, list):
+        platform_resources["vm_scale_sets"] = vm_scale_sets
+    else:
+        print(
+            f"WARNING: VM scale set details unavailable for subscription {sid}; "
+            "firewall detection will use the resource inventory where available.",
+            file=sys.stderr,
+        )
     additional_resource_types = {
         "vm_snapshots": {"microsoft.compute/snapshots"},
         "sql_pools": {
@@ -2111,7 +2122,7 @@ def safe_tag_value(key, value):
     return "[REDACTED]" if SENSITIVE_KEY_PATTERN.search(str(key)) else value
 
 
-def classify_vm_vendor(name, image, plan, tags):
+def classify_vm_vendor(name, image, plan, tags, os_type=""):
     image = image if isinstance(image, dict) else {}
     plan = plan if isinstance(plan, dict) else {}
     tags = tags if isinstance(tags, dict) else {}
@@ -2124,6 +2135,7 @@ def classify_vm_vendor(name, image, plan, tags):
         ),
         "vm_name": str(name or ""),
         "tags": " ".join(f"{key} {value}" for key, value in tags.items()),
+        "os_type": str(os_type or ""),
     }
     evidence = {
         "publisher": values["image_publisher"],
@@ -2147,6 +2159,12 @@ def classify_vm_vendor(name, image, plan, tags):
         "Check Point": ("CloudGuard", "Check Point CloudGuard", (
             "check[-_ ]?point", "checkpoint", "cloudguard",
         )),
+        "Sophos": ("Sophos Firewall", "Sophos Firewall", ("sophos",)),
+        "Juniper": ("Juniper NVA", "Juniper NVA", ("juniper", "v[-_ ]?srx")),
+        "Barracuda": ("Barracuda NVA", "Barracuda NVA", ("barracuda",)),
+        "SonicWall": ("SonicWall NVA", "SonicWall NVA", ("sonic[-_ ]?wall",)),
+        "Forcepoint": ("Forcepoint NVA", "Forcepoint NVA", ("forcepoint",)),
+        "WatchGuard": ("WatchGuard NVA", "WatchGuard NVA", ("watch[-_ ]?guard",)),
     }
     metadata_sources = (
         "image_publisher", "image_offer", "image_sku", "marketplace_plan",
@@ -2193,15 +2211,19 @@ def classify_vm_vendor(name, image, plan, tags):
             "evidence": evidence,
         }
 
-    metadata_text = " ".join(values[key].lower() for key in metadata_sources)
-    if re.search(r"\b(?:nva|network[-_ ]virtual[-_ ]appliance)\b", metadata_text):
+    candidate_pattern = r"(?<![a-z0-9])(?:fw|firewall|nva|network[-_ ]virtual[-_ ]appliance)\d*(?![a-z0-9])"
+    candidate_sources = [
+        key for key, value in values.items()
+        if re.search(candidate_pattern, value, re.I)
+    ]
+    if candidate_sources:
         product = values["image_offer"] or values["image_sku"] or "Network Virtual Appliance"
         return {
             "vendor": "Other NVA",
             "product": product,
             "detected_product": product,
-            "confidence": "medium",
-            "detection_source": [key for key in metadata_sources if values[key]],
+            "confidence": "medium" if any(key in metadata_sources for key in candidate_sources) else "low",
+            "detection_source": candidate_sources,
             "evidence": evidence,
         }
     return {
@@ -2221,6 +2243,7 @@ for subscription in data.get("subscriptions", []) or []:
             vm.get("image") or {},
             vm.get("marketplace_plan") or {},
             vm.get("tags") or {},
+            vm.get("os_type") or "",
         )
 if os.environ.get("REUSE_INVENTORY", "0") != "1":
     Path(os.environ["INVENTORY"]).write_text(json.dumps(data, indent=2))
@@ -6483,20 +6506,50 @@ for subscription in subs:
                 "Manual validation is required.",
             ))
         if vendor not in ("", "Unknown"):
-            detected_nvas.setdefault(vendor, []).append((subscription, vm, detection))
+            detected_nvas.setdefault(vendor, []).append((subscription, vm, detection, "VM"))
+        elif detection.get("detected_product") == "Conflicting vendor signals":
+            detected_nvas.setdefault("Unresolved vendor", []).append((subscription, vm, detection, "VM"))
+    for scale_set in inventory_section.get("vm_scale_sets", []) or []:
+        properties = scale_set.get("properties") or {}
+        profile = scale_set.get("virtualMachineProfile") or properties.get("virtualMachineProfile") or {}
+        storage = profile.get("storageProfile") or {}
+        image = storage.get("imageReference") or {}
+        plan = scale_set.get("plan") or {}
+        tags = scale_set.get("tags") or {}
+        os_type = (storage.get("osDisk") or {}).get("osType", "")
+        detection = classify_vm_vendor(scale_set.get("name", ""), image, plan, tags, os_type)
+        vendor = detection.get("vendor", "Unknown")
+        if vendor in ("", "Unknown"):
+            if detection.get("detected_product") != "Conflicting vendor signals":
+                continue
+            vendor = "Unresolved vendor"
+        resource = {
+            "name": scale_set.get("name", ""),
+            "id": scale_set.get("id", ""),
+            "image": image,
+            "marketplace_plan": plan,
+            "tags": tags,
+            "os_type": os_type,
+        }
+        detected_nvas.setdefault(vendor, []).append((subscription, resource, detection, "VM scale set"))
 
-if detected_nvas:
-    add_heading("5.4 Vendor-Specific Network Virtual Appliances", 2)
-    add_para(
-        "Vendor identification uses Azure image/Marketplace metadata first, with VM names "
-        "and tags as medium-confidence evidence. These tables document Azure-side "
-        "network associations only; they do not represent appliance-internal configuration."
-    )
+add_heading("5.4 Network Virtual Appliance and Firewall Candidates", 2)
+add_para(
+    "Identification uses VM and VM scale set image/Marketplace metadata, OS, names and tags. "
+    "Generic firewall or NVA name and tag matches are low-confidence candidates requiring "
+    "validation. Missing metadata, permissions or unsupported deployment types can prevent "
+    "detection; generic Windows or Linux OS types do not identify a firewall. Azure Firewall "
+    "resources are listed separately in section 4.8. The topology below covers available "
+    "standalone VM associations, not scale set instance topology or appliance-internal configuration."
+)
+if not detected_nvas:
+    add_para("No NVA or firewall candidates were identified in the collected VM and scale set metadata.")
+else:
     for vendor_index, (vendor, records) in enumerate(sorted(detected_nvas.items()), 1):
         add_heading(f"5.4.{vendor_index} {vendor} Azure Topology", 3)
         detection_rows = []
         topology_rows = []
-        for subscription, vm, detection in records:
+        for subscription, vm, detection, resource_type in records:
             image = vm.get("image") or {}
             image = image if isinstance(image, dict) else {}
             plan = vm.get("marketplace_plan") or {}
@@ -6512,16 +6565,20 @@ if detected_nvas:
             detection_rows.append([
                 vm.get("name", ""),
                 subscription.get("display_name", ""),
+                resource_type,
                 detection.get("detected_product", detection.get("product", vendor)),
                 detection.get("confidence", ""),
                 ", ".join(detection.get("detection_source", []) or []),
                 image.get("publisher", ""),
                 image.get("offer", ""),
                 image.get("sku", ""),
+                vm.get("os_type", ""),
                 plan_text,
                 tags_text,
             ])
 
+            if resource_type != "VM":
+                continue
             inventory_section = subscription.get("inventory", {})
             subnet_by_id = {
                 str(subnet.get("id") or "").lower(): subnet
@@ -6559,15 +6616,15 @@ if detected_nvas:
                 ])
         add_table(
             [
-                "VM Name", "Subscription", "Detected Product", "Confidence",
+                "Resource Name", "Subscription", "Resource Type", "Detected Product", "Confidence",
                 "Detection Sources", "Image Publisher", "Image Offer", "Image SKU",
-                "Marketplace Plan", "Tags",
+                "OS Type", "Marketplace Plan", "Tags",
             ],
             detection_rows,
         )
         add_caption(f"{vendor} vendor detection evidence")
         vendor_resource_ids = {
-            str(vm.get("id", "")).lower() for _, vm, _ in records
+            str(vm.get("id", "")).lower() for _, vm, _, _ in records
         }
         vendor_warnings = [
             warning
@@ -6576,14 +6633,15 @@ if detected_nvas:
         ]
         if vendor_warnings:
             add_para("Classification mismatch warning: " + " ".join(vendor_warnings))
-        add_table(
-            [
-                "VM Name", "Subscription", "NIC", "Private IPs", "Subnet",
-                "NSG", "Route Table", "Public IP",
-            ],
-            topology_rows,
-        )
-        add_caption(f"{vendor} Azure-side topology")
+        if topology_rows:
+            add_table(
+                [
+                    "VM Name", "Subscription", "NIC", "Private IPs", "Subnet",
+                    "NSG", "Route Table", "Public IP",
+                ],
+                topology_rows,
+            )
+            add_caption(f"{vendor} Azure-side topology")
 
 # ---------------------------------------------------------------------------
 # Backup and Disaster Recovery

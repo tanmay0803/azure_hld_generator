@@ -57,6 +57,8 @@ if args[:2] == ["account", "list"]:
     ]
 elif args[:2] == ["account", "show"]:
     result = {"name": "Chosen subscription", "tenantId": "test-tenant", "state": "Enabled"}
+elif args[:2] == ["vmss", "list"] and os.environ.get("AZ_TEST_VMSS"):
+    result = json.loads(os.environ["AZ_TEST_VMSS"])
 elif args[:2] == ["graph", "query"]:
     query = args[args.index("-q") + 1]
     sid = args[args.index("--subscriptions") + 1] if "--subscriptions" in args else os.environ["AZ_TEST_ONE"]
@@ -80,7 +82,7 @@ print(json.dumps(result), flush=True)
 
 @unittest.skipUnless(find_bash(), "Bash is required")
 class CliGeneratorTests(unittest.TestCase):
-    def run_generator(self, directory, reuse, selected=ONE, hierarchy_available=True):
+    def run_generator(self, directory, reuse, selected=ONE, hierarchy_available=True, vmss=None):
         root = Path(directory)
         bin_dir = root / "bin"
         bin_dir.mkdir()
@@ -123,6 +125,8 @@ class CliGeneratorTests(unittest.TestCase):
             "MG_STRUCTURE_IMAGE": "absent.png",
         })
         environment.pop("APPLICATIONINSIGHTS_CONNECTION_STRING", None)
+        if vmss is not None:
+            environment["AZ_TEST_VMSS"] = json.dumps(vmss)
         (root / ".env").write_text(
             "DISCOVERY_ENABLED=0\n"
             "MODEL_ENRICHMENT_ENABLED=1\n"
@@ -237,9 +241,81 @@ class CliGeneratorTests(unittest.TestCase):
             (root / "temp" / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
             result = self.run_generator(directory, "1")
             self.assert_report(root, result, hierarchy=False)
+            paragraphs = "\n".join(p.text for p in Document(root / "temp" / "report.docx").paragraphs)
+            self.assertIn("No NVA or firewall candidates were identified", paragraphs)
             self.assertFalse((root / "az.log").exists(), "Offline reuse must not call az at all.")
             self.assertIn("no Azure query", result.stdout)
             self.assertEqual(json.loads((root / "temp" / "inventory.json").read_text()), inventory)
+
+    def test_reports_firewall_candidates_and_azure_firewall_from_inventory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "temp").mkdir()
+            inventory = {
+                "management_group_id": "test-mg",
+                "subscriptions": [{
+                    "subscription_id": ONE,
+                    "display_name": "Chosen subscription",
+                    "inventory": {
+                        "vms": [
+                            {"name": "prod-fw-01", "os_type": "Linux"},
+                            {"name": "fw01", "os_type": "Linux"},
+                            {"name": "web-01", "tags": {"Role": "Firewall"}},
+                            {"name": "security-01", "image": {"publisher": "sophos"}},
+                            {"name": "app-01", "os_type": "Linux"},
+                            {"name": "officework", "os_type": "Windows"},
+                        ],
+                        "vm_scale_sets": [{
+                            "name": "inspection-pool",
+                            "tags": {"Purpose": "nva"},
+                            "properties": {"virtualMachineProfile": {
+                                "storageProfile": {"imageReference": {"publisher": "fortinet"}}
+                            }},
+                        }],
+                        "firewalls": [{"name": "azure-fw", "sku": {}}],
+                    },
+                }],
+            }
+            path = root / "temp" / "inventory.json"
+            path.write_text(json.dumps(inventory), encoding="utf-8")
+            result = self.run_generator(directory, "1")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            document = Document(root / "temp" / "report.docx")
+            paragraphs = "\n".join(p.text for p in document.paragraphs)
+            cells = "\n".join(cell.text for table in document.tables for row in table.rows for cell in row.cells)
+            self.assertIn("Network Virtual Appliance and Firewall Candidates", paragraphs)
+            for value in ("prod-fw-01", "fw01", "web-01", "inspection-pool", "Fortinet", "Sophos", "VM scale set", "azure-fw"):
+                self.assertIn(value, cells)
+            candidate_tables = [
+                table for table in document.tables
+                if any(cell.text == "Detection Sources" for cell in table.rows[0].cells)
+            ]
+            candidate_cells = "\n".join(
+                cell.text for table in candidate_tables for row in table.rows for cell in row.cells
+            )
+            self.assertNotIn("officework", candidate_cells)
+            self.assertNotIn("app-01", candidate_cells)
+            self.assertIn("low", candidate_cells)
+            self.assertIn("Linux", candidate_cells)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), inventory)
+
+    def test_fresh_discovery_collects_scale_set_profiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scale_set = {
+                "name": "security-pool",
+                "virtualMachineProfile": {"storageProfile": {
+                    "imageReference": {"publisher": "fortinet"}
+                }},
+            }
+            result = self.run_generator(directory, "0", vmss=[scale_set])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            root = Path(directory)
+            inventory = json.loads((root / "temp" / "inventory.json").read_text(encoding="utf-8"))
+            self.assertEqual(inventory["subscriptions"][0]["inventory"]["vm_scale_sets"], [scale_set])
+            document = Document(root / "temp" / "report.docx")
+            cells = "\n".join(cell.text for table in document.tables for row in table.rows for cell in row.cells)
+            self.assertIn("security-pool", cells)
+            self.assertIn("Fortinet", cells)
 
     def test_fresh_discovery_includes_all_selected_subscriptions(self):
         with tempfile.TemporaryDirectory() as directory:

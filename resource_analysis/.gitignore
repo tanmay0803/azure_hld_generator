@@ -1,0 +1,10 @@
+/resource_groups.csv
+/resources.csv
+/resource_assessment*.xlsx
+/resource_assessment*.evidence.json
+__pycache__/
+.venv/
+/reports/
+/resource_analysis_errors.csv
+/resource_groups.resolved.csv
+/resource_groups.resolved.review.csv
