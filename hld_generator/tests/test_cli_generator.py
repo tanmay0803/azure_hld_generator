@@ -141,7 +141,7 @@ class CliGeneratorTests(unittest.TestCase):
         result = subprocess.run(
             [
                 find_bash(), "-c", command, "--", "test-mg",
-                str(ROOT / "template_hld.docx"), "report.docx",
+                str(ROOT / "template_lld.docx"), "report.docx",
                 "--inventory-only" if reuse == "1" else "--account-visible", selected,
             ],
             cwd=root,
@@ -160,6 +160,10 @@ class CliGeneratorTests(unittest.TestCase):
         self.assertIn("[Image] Disabled", result.stdout)
         self.assertIn("Subscriptions included: 1", result.stdout)
         document = Document(root / "temp" / "report.docx")
+        document_text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        self.assertIn("Azure As-Is LLD Document", document_text)
+        self.assertNotIn("High Level Design Document", document_text)
+        self.assertEqual(document.core_properties.title, "Azure As-Is LLD Document")
         self.assertEqual(len(document.inline_shapes), 9 if hierarchy else 8)
         self.assertTrue((root / "temp" / "report.standard-network.png").is_file())
         self.assertEqual((root / "temp" / "report.management-groups-1.png").is_file(), hierarchy)
@@ -578,7 +582,7 @@ class HeadingNumberingTests(unittest.TestCase):
             node for node in ast.parse(source).body
             if isinstance(node, ast.FunctionDef) and node.name == "add_heading"
         )
-        document = Document(ROOT / "template_hld.docx")
+        document = Document(ROOT / "template_lld.docx")
         namespace = {"re": re, "doc": document}
         exec(compile(ast.Module(body=[function], type_ignores=[]), "<heading>", "exec"), namespace)
         for text, level, expected in (

@@ -1,13 +1,16 @@
-# HLD Generator: Illustrated Technical and User Manual
+# azlldgenerator: Illustrated Technical and User Manual
 
 This manual explains the generator in this folder: what it does, how information
 flows through it, how the diagrams are made, and where to improve it.
 
+For client-facing setup and run instructions, see
+[CLIENT_RUN_GUIDE.md](CLIENT_RUN_GUIDE.md).
+
 ## 1. What the generator does
 
-The generator takes Azure resource inventory and creates a Word high-level
-design (HLD) report. It can either collect a new inventory from Azure or reuse
-an existing JSON inventory.
+The generator collects Azure resource inventory and creates an as-is LLD
+report. It can either collect a new inventory from Azure or reuse an existing
+JSON inventory.
 
 The report combines:
 
@@ -28,7 +31,7 @@ the Word document.
 
 ## 2. System architecture
 
-![HLD generator components and data flow](images/generator-architecture.svg)
+![azlldgenerator components and data flow](images/generator-architecture.svg)
 
 The diagram distinguishes the optional Foundry integration from the local
 generation path. A fresh discovery run needs Azure access; a reuse run reads
@@ -43,7 +46,7 @@ local files. Both feed the same report-building pipeline.
 | [app/reference_diagrams.py](../app/reference_diagrams.py) | Define and draw the standard proposed Azure designs. |
 | [app/azure_icons.py](../app/azure_icons.py) | Load and convert bundled Azure SVG icons for local drawing. |
 | [assets/azure_icons](../assets/azure_icons) | Official Microsoft Azure SVG icons and their usage notes. |
-| [template_hld.docx](../template_hld.docx) | Word template used as the formatting baseline. |
+| [template_lld.docx](../template_lld.docx) | Word template used as the formatting baseline. |
 | `temp` | Runtime inventory, intermediate diagrams and generated reports. It is Git-ignored, not a secure data vault. |
 | [tests](../tests) | Automated checks for the CLI, ARM client, discovery and generator behavior. |
 
@@ -57,7 +60,7 @@ local files. Both feed the same report-building pipeline.
 | `python-docx` | Read the Word template and add text, tables and pictures. |
 | Pillow | Draw diagram canvases, boxes, labels and connectors. |
 | `resvg-py` | Convert bundled SVG icons into raster images for Pillow. |
-| Optional Foundry integrations | Model enrichment and image generation, when enabled and configured outside offline reuse. |
+| Optional Foundry integrations | Model enrichment and image generation are available to direct script runs when enabled; the Python CLI disables both. |
 
 The installed versions should satisfy [requirements.txt](../requirements.txt).
 There is currently no web frontend, hosted API, customer login, job queue or
@@ -84,9 +87,10 @@ flowchart TD
     M --> N[Save DOCX in temp]
 ```
 
-In a fresh run, Azure access is required and additional optional integrations
-may run if enabled. In reuse mode, the script skips live Azure discovery,
-Foundry model and image calls, and Application Insights telemetry.
+In a fresh run through `app.cli`, Azure access is required, while Foundry
+enrichment and image generation are explicitly disabled by the CLI wrapper. In
+reuse mode, the script also skips live Azure discovery and Application Insights
+telemetry.
 
 ## 4. Files and data
 
@@ -138,12 +142,13 @@ discovery and optional integrations. Treat that file as **trusted executable
 Bash configuration**, not as a safe data-only document. Do not copy its
 credentials into documentation or share them with customers.
 
-Offline reuse explicitly disables discovery, model enrichment and AI image
-generation. For fresh discovery, verify the effective configuration before
-running, including `MODEL_ENRICHMENT_ENABLED=0` and
-`FOUNDRY_IMAGE_GENERATION_ENABLED=0` if AI must not be used. Because the script
-sources configuration, inspect its effective settings rather than assuming
-terminal variables always override the file.
+Both modes launched through `app.cli` explicitly disable model enrichment and
+AI image generation. Offline reuse also disables Azure discovery and
+Application Insights telemetry. Direct runs of `generate_evidences.sh` use its
+environment-file settings and defaults, which can enable optional Foundry
+features; inspect those settings before a direct run if external model calls
+are not allowed. The script sources `ENV_FILE` (default: `.env` in the current
+working directory), so treat it as trusted executable Bash configuration.
 
 ## 5. Running the generator
 
@@ -161,11 +166,104 @@ Example setup from PowerShell, from the `hld_generator` folder, using this
 repository's `.venv`:
 
 ```powershell
+Set-Location 'D:\projects_tim0803\hld_generator'
 & '..\.venv\Scripts\python.exe' -m pip install -r requirements.txt
 ```
 
 This installs packages from configured package sources; do it only in an
 environment where that network access and package installation are allowed.
+On Windows, the CLI also needs `bash` on `PATH` (for example, Git Bash). It
+starts `generate_evidences.sh` itself, so run the commands below from
+PowerShell; do not run them from a Python REPL.
+
+### Recommended entry point
+
+Use the Python CLI from the `hld_generator` directory. To see the current
+options:
+
+```powershell
+& '..\.venv\Scripts\python.exe' -m app.cli --help
+```
+
+For fresh discovery, first confirm the Azure CLI account and the subscriptions
+visible to it:
+
+```powershell
+az login
+az account show
+& '..\.venv\Scripts\python.exe' -m app.cli --list
+```
+
+Then run the generator for a management group:
+
+```powershell
+& '..\.venv\Scripts\python.exe' -m app.cli --management-group '<management-group-id>'
+```
+
+The CLI inventories all subscriptions visible to the signed-in identity by
+default; `--management-group` selects the hierarchy to query and does not
+restrict subscription scope. To inventory only chosen visible subscriptions,
+repeat `--subscription '<subscription-id>'` for each one. The CLI writes a
+timestamped DOCX under `temp` by default. `--output 'Customer_LLD.docx'` sets a
+different filename there; it must not already exist.
+
+For an offline run, use `--reuse-inventory` as described below. This reads
+`temp\inventory.json`, or `temp\resources.json` if the preferred file is
+absent, and does not require Azure login. The Python CLI is the recommended
+entry point because it validates scope and paths before invoking the Bash
+generator.
+
+### Azure Cloud Shell with an uploaded ZIP
+
+In Azure Portal, open **Cloud Shell** in Bash mode and upload `azlldgenerator.zip`
+using **Manage files > Upload**. The ZIP should contain a top-level
+`hld_generator/` directory. From the Cloud Shell prompt, run:
+
+```bash
+cd ~
+unzip -o azlldgenerator.zip
+cd ~/hld_generator
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+az account show --output table
+python -m app.cli --list
+```
+
+Cloud Shell normally has an Azure CLI sign-in already. If `az account show`
+fails, sign in with `az login` and confirm the intended tenant and account
+before continuing.
+
+Run for the intended management group and explicitly select the customer
+subscription(s):
+
+```bash
+python -m app.cli \
+  --management-group '<management-group-id>' \
+  --subscription '<subscription-id>'
+```
+
+Repeat `--subscription '<subscription-id>'` for each additional subscription.
+Important: `--management-group` selects the hierarchy to query; it does **not**
+limit inventory to subscriptions under that group. If you omit every
+`--subscription`, the generator inventories all subscriptions visible to the
+Cloud Shell identity. The identity needs read access to selected subscriptions;
+management-group read permission is needed to include the hierarchy evidence.
+
+The generated report and supporting files are saved in
+`~/hld_generator/temp/`. Find your home directory and the report with:
+
+```bash
+echo "$HOME"
+ls -lt "$HOME/hld_generator/temp/"*.docx
+```
+
+Download it through **Manage files > Download**, entering the fully qualified
+Linux path (for example, `/home/<your-user>/hld_generator/temp/<report>.docx`).
+Replace `<your-user>` with the value printed by `echo "$HOME"` and `<report>`
+with the actual filename from the listing; do not enter the `~` form in the
+download dialog. Keep the Cloud Shell session in `~/hld_generator` when running the
+CLI so it can find the template, icons and optional `.env` file.
 
 ### Reuse an existing inventory
 
@@ -191,7 +289,7 @@ To include only selected subscriptions, repeat the flag:
 ```
 
 The selected IDs must be present in the imported inventory. The JSON files are
-not rewritten during reuse. Use `--output 'Customer_HLD.docx'` to set the
+not rewritten during reuse. Use `--output 'Customer_LLD.docx'` to set the
 filename inside `temp`; existing output files are rejected.
 
 > Reuse is an offline **report-generation** mode, not a data refresh. Replacing
@@ -385,10 +483,10 @@ Configuration, Network Design, Compute and Storage, Backup/DR, Identity and
 Access Management, Key Vault, Security, Monitor, Azure Policy and Appendix
 sections. Actual content varies with the collected data and options.
 
-The earlier requested full expanded HLD outline is **not completely
-implemented**. For example, the presence of a topic or diagram should not be
-mistaken for a complete client-approved requirements matrix, SLO plan, RACI,
-DR test plan or implementation roadmap.
+This generator produces an Azure as-is inventory report with generic proposed
+design examples. It is **not a complete implementation-ready LLD**: the
+presence of a topic or diagram should not be mistaken for a client-approved
+requirements matrix, SLO plan, RACI, DR test plan or implementation roadmap.
 
 ## 10. Major functions and responsibilities
 
@@ -443,7 +541,7 @@ customer/vendor processes.
 |---|---|
 | Is Copilot required for local diagrams? | No. |
 | Is a model required for offline reuse? | No; model enrichment and AI image generation are disabled. |
-| Does fresh discovery always avoid AI? | Only when optional AI features are effectively disabled in configuration. |
+| Does fresh discovery through the Python CLI call AI services? | No; the CLI disables model enrichment and image generation. Direct script runs depend on environment settings. |
 | Does Git-ignore protect customer data? | No; use access controls, retention and secure storage. |
 | Is the inventory always complete? | No; visibility, permissions, API failures and collector coverage affect it. |
 | Are proposed designs deployed resources? | No; they are illustrative target patterns. |
@@ -464,7 +562,7 @@ Use least-privilege read access for Azure discovery.
 | Subscription is not available in the requested scope | Compare selected IDs with the current saved inventory or the identity's visible subscriptions, depending on mode. |
 | Management-group hierarchy unavailable | Check that the selected identity can read the group and that hierarchy evidence exists for offline reuse. |
 | Empty or missing resource sections | Inspect collector warnings, Azure permissions and JSON; empty may reflect failed or unsupported collection. |
-| `Template not found` | Verify `template_hld.docx` or pass a valid `--template` path. |
+| `Template not found` | Verify `template_lld.docx` or pass a valid `--template` path. |
 | Output already exists | Choose a new `--output` filename or use the timestamped default. |
 | Icons or diagram rendering fail | Check bundled SVGs and the Python dependencies in `requirements.txt`. |
 | DOCX cannot be written | Check folder permissions and whether Word has locked the output. |
@@ -483,12 +581,13 @@ Useful manual checks after a run:
 2. Review warnings and distinguish missing evidence from confirmed absence.
 3. Open the DOCX and verify headings, tables, centered images and captions.
 4. Confirm reference diagrams are labeled as proposed, not current state.
-5. For reuse, verify the imported inventory was not modified and no Azure/model
+5. For reuse, Verify the imported inventory was not modified and no Azure/model
    access was expected.
 6. Compare key inventory entries with independently verified customer evidence.
 
-Automated tests reduce regression risk; they do not prove an HLD is
-architecturally complete, secure or accurate for a particular customer.
+Automated tests reduce regression risk; they do not prove the inventory is
+complete, secure or accurate for a particular customer, or that the report is
+an implementation-ready LLD.
 
 ## 15. Recommended improvements
 
@@ -500,7 +599,7 @@ These are recommendations, **not features already implemented**.
 | High | Give each run an isolated job directory and unique ID. | Avoids overwrites, stale files and cross-customer mixing; essential for a backend. |
 | High | Add authentication, authorization, encrypted storage, upload limits and retention rules before hosting. | Customer inventory and generated documents may be sensitive. |
 | High | Add a proper background job queue and run-status/error reporting. | Word generation can take time and should not block an HTTP request. |
-| High | Complete the requested HLD outline with explicit requirements, assumptions, decisions, RPO/RTO, SLOs and ownership. | Turns generic content into a reviewable customer-specific design process. |
+| High | Add service-level design detail with explicit requirements, assumptions, decisions, RPO/RTO, SLOs and ownership. | Turns inventory evidence and generic patterns into a reviewable customer-specific LLD. |
 | Medium | Move embedded Python from Bash into small, typed Python modules. | Makes testing, maintenance, error handling and packaging easier. |
 | Medium | Add collection coverage reports and reconcile important resource types with Azure. | Makes data gaps visible; investigate the previously observed Application Insights collection discrepancy before claiming completeness. |
 | Medium | Provide a questionnaire and templates with clearly labeled author inputs. | Tailors proposed designs without confusing assumptions with observed evidence. |
@@ -531,7 +630,7 @@ This is a possible future architecture, **not the current implementation**.
 
 | Term | Meaning |
 |---|---|
-| HLD | High-level design: the architecture and major decisions, not detailed build instructions. |
+| LLD | Low-level design. This generator creates an inventory-backed Azure as-is report; validate service-level implementation details separately. |
 | Inventory | A recorded snapshot of Azure resources and selected properties. |
 | ARM | Azure Resource Manager, Azure's management API. |
 | Resource Graph | Azure service for querying resource metadata across accessible scopes. |

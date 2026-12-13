@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-labelledby="title description">
-  <title id="title">HLD generator architecture</title>
+  <title id="title">azlldgenerator architecture</title>
   <desc id="description">The command-line interface selects offline inventory or Azure discovery, then the report pipeline creates diagrams and a Word report.</desc>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
@@ -17,7 +17,7 @@
     </style>
   </defs>
   <rect class="bg" width="1200" height="760"/>
-  <text class="title" x="48" y="46">HLD generator: components and data flow</text>
+  <text class="title" x="48" y="46">azlldgenerator: components and data flow</text>
 
   <rect class="box" x="35" y="110" width="230" height="108" rx="12"/>
   <text class="heading" x="55" y="143">User / terminal</text>

@@ -19,6 +19,14 @@ TWO = Subscription("c302010d-d497-4b79-9db4-31a348913403", "Two", "Enabled")
 
 
 class CliTests(unittest.TestCase):
+    def test_help_uses_client_facing_name(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaises(SystemExit) as result:
+                main(["--help"])
+        self.assertEqual(result.exception.code, 0)
+        self.assertIn("usage: azlldgenerator", output.getvalue())
+        self.assertIn("Azure as-is LLD report", output.getvalue())
+
     def test_list_does_not_run_generator(self):
         with patch("app.cli.list_subscriptions", return_value=[ONE, TWO]), \
              patch("app.cli.subprocess.run") as run, \
@@ -76,6 +84,20 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(command[-2:], ["--account-visible", TWO.id])
                 self.assertEqual(command[1], str(root / "generate_evidences.sh"))
 
+    def test_default_report_filename_uses_lld_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "generate_evidences.sh").touch()
+            (root / "template_lld.docx").touch()
+            with patch("app.cli.ROOT", root), \
+                 patch("app.cli.list_subscriptions", return_value=[ONE]), \
+                 patch("app.cli.subprocess.run", return_value=Mock(returncode=0)) as run, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--management-group", "mg"]), 0)
+            output_path = Path(run.call_args.args[0][4])
+            self.assertEqual(output_path.parent, root / "temp")
+            self.assertRegex(output_path.name, r"^Azure_LLD_\d{8}_\d{6}\.docx$")
+
     def test_unavailable_subscription_does_not_run_script(self):
         with patch("app.cli.list_subscriptions", return_value=[ONE]), \
              patch("app.cli.subprocess.run") as run, \
@@ -116,7 +138,7 @@ class CliTests(unittest.TestCase):
                  patch("app.cli.list_subscriptions", return_value=[ONE]), \
                  patch("app.cli.subprocess.run") as run:
                 for output, message in (
-                    (str(root / "outside.docx"), "inside hld_generator/temp"),
+                    (str(root / "outside.docx"), "inside the generator temp directory"),
                     ("existing.docx", "already exists"),
                 ):
                     with contextlib.redirect_stderr(io.StringIO()) as error:
@@ -136,7 +158,7 @@ class CliTests(unittest.TestCase):
                 root = Path(directory)
                 (root / "temp").mkdir()
                 (root / "generate_evidences.sh").touch()
-                (root / "template_hld.docx").touch()
+                (root / "template_lld.docx").touch()
                 (root / "temp" / filename).write_text(json.dumps({
                     "management_group_id": "customer-mg",
                     "subscriptions": [

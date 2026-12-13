@@ -1,4 +1,4 @@
-"""Run the existing HLD generator with the current Azure CLI identity."""
+"""Run azlldgenerator with the current Azure CLI identity."""
 
 import argparse
 from datetime import datetime
@@ -47,9 +47,10 @@ def azure_cli_token() -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
+        prog="azlldgenerator",
         description=(
-            "Generate an HLD using subscriptions visible to the current Azure CLI "
-            "identity. Existing inventory reuse is controlled by REUSE_INVENTORY."
+            "Generate an Azure as-is LLD report using subscriptions visible to "
+            "the current Azure CLI identity."
         )
     )
     parser.add_argument("--list", action="store_true", help="List visible subscriptions.")
@@ -68,10 +69,10 @@ def main(argv: list[str] | None = None) -> int:
         metavar="ID",
         help="Subscription ID to include; repeat to select multiple. Omit for all visible.",
     )
-    parser.add_argument("--template", type=Path, default=ROOT / "template_hld.docx")
+    parser.add_argument("--template", type=Path, default=ROOT / "template_lld.docx")
     parser.add_argument(
         "--output", type=Path,
-        help="Report filename inside hld_generator/temp (default: timestamped filename).",
+        help="Report filename inside temp (default: timestamped filename).",
     )
     args = parser.parse_args(argv)
     reuse = not args.list and (args.reuse_inventory or os.environ.get("REUSE_INVENTORY") == "1")
@@ -117,11 +118,11 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"Template not found: {args.template}")
         output_dir = (ROOT / "temp").resolve()
         filename = args.output or Path(
-            f"Azure_HLD_{datetime.now().strftime('%Y%m%d_%H%M%S')}.docx"
+            f"Azure_LLD_{datetime.now().strftime('%Y%m%d_%H%M%S')}.docx"
         )
         output = (output_dir / filename).resolve()
         if output.parent != output_dir:
-            raise ValueError("--output must be a filename inside hld_generator/temp.")
+            raise ValueError("--output must be a filename inside the generator temp directory.")
         if output.exists():
             raise ValueError(f"Output already exists: {output}")
         script = ROOT / "generate_evidences.sh"
