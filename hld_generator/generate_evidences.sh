@@ -83,14 +83,8 @@
 #   FOUNDRY_SUBSCRIPTION_ID=<optional-subscription-selector-for-Foundry-login>
 #   AZURE_TENANT_ID/AZURE_CLIENT_ID/AZURE_CLIENT_SECRET/AZURE_SUBSCRIPTION_ID are
 #   accepted only as legacy aliases for Foundry authentication, never discovery.
-#   FOUNDRY_PROJECT_ENDPOINT, FOUNDRY_AGENT_NAME, FOUNDRY_AGENT_VERSION
-#   FOUNDRY_MAX_INPUT_CHARS=9000 to set the serialized evidence batch size
-#   FOUNDRY_TRACING_ENABLED=0 to disable OpenTelemetry traces (enabled by default)
-#   FOUNDRY_OTEL_ENDPOINT=http://localhost:4318 for the OTLP HTTP collector
-#   AI_DEBUG_CITATIONS=1 to log rejected and available evidence citations
-#   AI_STE100_WEIGHTAGE=75 to set the ASD-STE100 writing-style priority (0-100)
-#   MODEL_ENRICHMENT_ENABLED=0 to skip Foundry agent design-note enrichment
-#   AGENT_ENRICHMENT_ENABLED remains accepted as a legacy setting
+#   MODEL_ENRICHMENT_ENABLED=1 enables experimental local Ollama network notes
+#     for direct script runs; the default is 0. Install and pull gemma3:1b first.
 #   FOUNDRY_IMAGE_GENERATION_ENABLED=1 to generate a Proposed Solution concept image
 #   FOUNDRY_IMAGE_ENDPOINT=<Azure OpenAI resource endpoint, e.g. https://<resource>.openai.azure.com>
 #   FOUNDRY_IMAGE_DEPLOYMENT=<image model deployment name, e.g. gpt-image-1-mini>
@@ -98,16 +92,10 @@
 #   Image generation uses Microsoft Entra ID via DefaultAzureCredential; no API key
 #   is needed when the identity has permission to invoke the image deployment.
 #   The script automatically loads ENV_FILE (default: ./.env) when present.
-#   Optional Agent tracing packages:
-#   opentelemetry-instrumentation-openai-v2==2.1b0
-#   opentelemetry-sdk==1.34.1
-#   opentelemetry-exporter-otlp-proto-http==1.34.1
 #
 # Notes:
 #   - Read-only discovery only. No Azure resources are changed.
-#   - Foundry agent authentication uses DefaultAzureCredential.
-#   - The agent classifies selected Azure architecture evidence; failures do not
-#     prevent deterministic LLD generation.
+#   - Experimental local model notes require review and do not establish compliance.
 #   - The generated document reports what Azure exposes to the current identity.
 #   - Resources for which the caller lacks read permission are recorded as
 #     "Not accessible" rather than invented.
@@ -125,15 +113,20 @@ source "$ENV_FILE" || {
 set +a
 fi
 CLI_ACCOUNT_SCOPE=0
+OFFLINE_REUSE="${OFFLINE_REUSE:-0}"
 if [[ "${4:-}" == "--account-visible" || "${4:-}" == "--inventory-only" ]]; then
-    if [[ "$#" -ne 5 || -z "$5" ]]; then
+    if [[ ( "$#" -ne 5 && "$#" -ne 6 ) || -z "$5" ]]; then
         echo "ERROR: $4 requires a non-empty subscription ID list." >&2
         exit 1
     fi
     CLI_ACCOUNT_SCOPE=1
     SUBSCRIPTION_IDS="$5"
     DISCOVERY_ENABLED=1
-    MODEL_ENRICHMENT_ENABLED=0
+    MODEL_ENRICHMENT_ENABLED="${6:-0}"
+    if [[ "$MODEL_ENRICHMENT_ENABLED" != "0" && "$MODEL_ENRICHMENT_ENABLED" != "1" ]]; then
+        echo "ERROR: AI enrichment must be 0 or 1." >&2
+        exit 1
+    fi
     FOUNDRY_IMAGE_GENERATION_ENABLED=0
     export SUBSCRIPTION_IDS DISCOVERY_ENABLED MODEL_ENRICHMENT_ENABLED
     export FOUNDRY_IMAGE_GENERATION_ENABLED
@@ -147,6 +140,10 @@ if [[ "${4:-}" == "--account-visible" || "${4:-}" == "--inventory-only" ]]; then
     fi
     OFFLINE_REUSE=0
     if [[ "${REUSE_INVENTORY:-0}" == "1" ]]; then
+        if [[ "$MODEL_ENRICHMENT_ENABLED" == "1" ]]; then
+            echo "ERROR: AI enrichment is not available during offline inventory reuse." >&2
+            exit 1
+        fi
         OFFLINE_REUSE=1
         DISCOVERY_ENABLED=0
         MODEL_ENRICHMENT_ENABLED=0
@@ -160,10 +157,10 @@ if [[ "${4:-}" == "--account-visible" || "${4:-}" == "--inventory-only" ]]; then
     fi
     export OFFLINE_REUSE
 fi
-export CLI_ACCOUNT_SCOPE
-MODEL_ENRICHMENT_ENABLED="${MODEL_ENRICHMENT_ENABLED:-${AGENT_ENRICHMENT_ENABLED:-1}}"
+export CLI_ACCOUNT_SCOPE OFFLINE_REUSE
+MODEL_ENRICHMENT_ENABLED="${MODEL_ENRICHMENT_ENABLED:-0}"
 export MODEL_ENRICHMENT_ENABLED
-FOUNDRY_IMAGE_GENERATION_ENABLED="${FOUNDRY_IMAGE_GENERATION_ENABLED:-1}"
+FOUNDRY_IMAGE_GENERATION_ENABLED="${FOUNDRY_IMAGE_GENERATION_ENABLED:-0}"
 export FOUNDRY_IMAGE_GENERATION_ENABLED
 DISCOVERY_ENABLED="${DISCOVERY_ENABLED:-0}"
 export DISCOVERY_ENABLED
@@ -274,11 +271,11 @@ fi
 return 0
 }
 
-if [[ "$MODEL_ENRICHMENT_ENABLED" != "0" || "$FOUNDRY_IMAGE_GENERATION_ENABLED" == "1" ]]; then
+if [[ "$FOUNDRY_IMAGE_GENERATION_ENABLED" == "1" ]]; then
 if ! ensure_foundry_python_dependencies; then
-    echo "[AI] SKIPPED: Foundry Agent dependencies are unavailable; continuing without AI analysis."
-    MODEL_ENRICHMENT_ENABLED=0
-    export MODEL_ENRICHMENT_ENABLED
+    echo "[Image] SKIPPED: Foundry image dependencies are unavailable."
+    FOUNDRY_IMAGE_GENERATION_ENABLED=0
+    export FOUNDRY_IMAGE_GENERATION_ENABLED
 fi
 fi
 
@@ -4591,41 +4588,24 @@ if selected_subscription_ids:
         in selected_subscription_ids
     ]
 
-model_enrichment_enabled = os.environ.get("MODEL_ENRICHMENT_ENABLED", "1")
+model_enrichment_enabled = os.environ.get("MODEL_ENRICHMENT_ENABLED", "0")
 if model_enrichment_enabled not in {"0", "1"}:
     raise ValueError("MODEL_ENRICHMENT_ENABLED must be either 0 or 1.")
 model_design_notes = {}
 if model_enrichment_enabled == "1":
     print(
-        "[AI] ENABLED: the script will attempt a Foundry Agent call after "
-        "inventory collection.",
+        "[AI] ENABLED: generating experimental network notes with local Ollama.",
         flush=True,
     )
     try:
-        model_design_notes = invoke_network_design_agent(subs)
-    except Exception as error:
-        error_detail = re.sub(
-            r"(?i)\bBearer\s+\S+", "Bearer [redacted]", str(error)
-        )
-        error_detail = re.sub(
-            r"(?i)((?:api[_-]?key|access[_-]?token|password|secret)\s*[=:]\s*)[^\s,;]+",
-            r"\1[redacted]",
-            error_detail,
-        )
-        error_detail = re.sub(
-            r"(?i)/subscriptions/[^,\s'\";]+",
-            "[Azure resource ID redacted]",
-            error_detail,
-        )
-        print(
-            "[AI] ERROR: Foundry Agent analysis failed "
-            f"({type(error).__name__}: {error_detail[:600]}); "
-            "continuing with deterministic Azure inventory.",
-            flush=True,
-        )
+        from app.ollama_enrichment import enrich_network
+        model_design_notes = enrich_network(subs)
+    except (ValueError, RuntimeError) as error:
+        print(f"[AI] ERROR: {error}", file=sys.stderr, flush=True)
+        sys.exit(1)
 else:
     print(
-        "[AI] DISABLED: MODEL_ENRICHMENT_ENABLED=0; no Foundry Agent call "
+        "[AI] DISABLED: MODEL_ENRICHMENT_ENABLED=0; no model call "
         "will be made.",
         flush=True,
     )
@@ -6217,8 +6197,19 @@ for s in subs:
         ])
 add_table(["VNet","Subnet","Subscription","Address Prefix","NSG","Route Table","PE Policies"], sub_rows)
 add_caption("Table 9: Subnet Configuration")
-add_model_notes("4.3.2 VNet Design Notes", model_design_notes.get("vnet_notes", ""))
-add_model_notes("4.3.3 Subnet Design Notes", model_design_notes.get("subnet_notes", ""))
+if model_enrichment_enabled == "1":
+    if model_design_notes.get("vnet_summaries"):
+        add_heading("4.3.2 VNet Design Notes", 3)
+        add_para(
+            "Possible usage is a cautious AI-generated interpretation of the "
+            "associated resource types, not a confirmed workload purpose."
+        )
+        for summary in model_design_notes["vnet_summaries"]:
+            add_heading(summary["name"], 4)
+            add_bullets(summary["points"])
+            add_para("Possible usage: " + summary["possible_usage"])
+    else:
+        add_para("No VNet evidence was available for the AI-generated summaries.")
 
 add_heading("4.4 VNET Peering", 2)
 peer_rows=[]

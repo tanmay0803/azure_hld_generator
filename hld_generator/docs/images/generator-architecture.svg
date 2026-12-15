@@ -60,8 +60,8 @@
   <text class="small" x="965" y="225">Saved in temp folder</text>
 
   <rect class="optional" x="945" y="340" width="220" height="145" rx="12"/>
-  <text class="heading" x="965" y="373">Optional Foundry</text>
-  <text class="text" x="965" y="401">Model enrichment /</text>
+  <text class="heading" x="965" y="373">Optional AI integrations</text>
+  <text class="text" x="965" y="401">Local Ollama review /</text>
   <text class="text" x="965" y="425">image generation</text>
   <text class="small" x="965" y="455">Disabled in offline reuse</text>
 

@@ -76,13 +76,22 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(run.call_args.kwargs["env"]["HLD_PYTHON"], sys.executable)
                 self.assertEqual(run.call_args.kwargs["env"]["HLD_TEMP_DIR"], str(root / "temp"))
                 self.assertEqual(run.call_args.args[0][4], str(root / "temp" / "output.docx"))
-                self.assertEqual(run.call_args.args[0][-2:], [
-                    "--account-visible", f"{ONE.id},{TWO.id}",
+                self.assertEqual(run.call_args.args[0][-3:], [
+                    "--account-visible", f"{ONE.id},{TWO.id}", "0",
                 ])
                 self.assertEqual(main(common + ["--subscription", TWO.id]), 0)
                 command = run.call_args.args[0]
-                self.assertEqual(command[-2:], ["--account-visible", TWO.id])
+                self.assertEqual(command[-3:], ["--account-visible", TWO.id, "0"])
                 self.assertEqual(command[1], str(root / "generate_evidences.sh"))
+                self.assertEqual(main(common + ["--enable-ai-enrichment"]), 0)
+                self.assertEqual(run.call_args.args[0][-1], "1")
+
+    def test_ai_enrichment_is_not_allowed_in_offline_or_list_mode(self):
+        for args in (["--reuse-inventory"], ["--list"]):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as result:
+                    main(args + ["--enable-ai-enrichment"])
+                self.assertEqual(result.exception.code, 2)
 
     def test_default_report_filename_uses_lld_name(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -175,9 +184,9 @@ class CliTests(unittest.TestCase):
                     self.assertEqual(main(arguments + ["--management-group", "old-mg"]), 0)
                     command = run.call_args.args[0]
                     self.assertEqual(command[2], "customer-mg")
-                    self.assertEqual(command[-2:], ["--inventory-only", f"{ONE.id},{TWO.id}"])
+                    self.assertEqual(command[-3:], ["--inventory-only", f"{ONE.id},{TWO.id}", "0"])
                     self.assertEqual(main(arguments + ["--subscription", TWO.id]), 0)
-                    self.assertEqual(run.call_args.args[0][-1], TWO.id)
+                    self.assertEqual(run.call_args.args[0][-2:], [TWO.id, "0"])
 
     def test_reuse_missing_inventory_fails_without_login(self):
         with tempfile.TemporaryDirectory() as directory:

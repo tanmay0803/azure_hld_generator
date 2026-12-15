@@ -18,8 +18,8 @@ The report combines:
    inventory, subject to permissions and collection limitations.
 2. **Proposed information:** generic, prewritten design guidance and reference
    diagrams. These are examples to review, not proof of what is deployed.
-3. **Optional model output:** the code contains optional Foundry integrations
-   for enrichment and a conceptual illustration. Offline reuse disables both.
+3. **Optional model output:** experimental local Ollama VNet summaries and a
+   separate, optional Foundry conceptual illustration. Offline reuse disables both.
 
 The local diagram renderer does not use Copilot or an AI model. Python draws
 boxes, text, lines and official Azure icons into PNG images and embeds them in
@@ -33,7 +33,7 @@ the Word document.
 
 ![azlldgenerator components and data flow](images/generator-architecture.svg)
 
-The diagram distinguishes the optional Foundry integration from the local
+The diagram distinguishes the optional AI integrations from the deterministic
 generation path. A fresh discovery run needs Azure access; a reuse run reads
 local files. Both feed the same report-building pipeline.
 
@@ -45,6 +45,7 @@ local files. Both feed the same report-building pipeline.
 | [app/diagrams.py](../app/diagrams.py) | Build evidence-based management-group and network diagrams. Also contains some unused diagram utilities. |
 | [app/reference_diagrams.py](../app/reference_diagrams.py) | Define and draw the standard proposed Azure designs. |
 | [app/azure_icons.py](../app/azure_icons.py) | Load and convert bundled Azure SVG icons for local drawing. |
+| [app/ollama_enrichment.py](../app/ollama_enrichment.py) | Optional local Gemma VNet summaries with associated-resource context. |
 | [assets/azure_icons](../assets/azure_icons) | Official Microsoft Azure SVG icons and their usage notes. |
 | [template_lld.docx](../template_lld.docx) | Word template used as the formatting baseline. |
 | `temp` | Runtime inventory, intermediate diagrams and generated reports. It is Git-ignored, not a secure data vault. |
@@ -60,7 +61,7 @@ local files. Both feed the same report-building pipeline.
 | `python-docx` | Read the Word template and add text, tables and pictures. |
 | Pillow | Draw diagram canvases, boxes, labels and connectors. |
 | `resvg-py` | Convert bundled SVG icons into raster images for Pillow. |
-| Optional Foundry integrations | Model enrichment and image generation are available to direct script runs when enabled; the Python CLI disables both. |
+| Optional AI integrations | Local Ollama review is opt-in. Foundry image generation is separate and disabled by the Python CLI. |
 
 The installed versions should satisfy [requirements.txt](../requirements.txt).
 There is currently no web frontend, hosted API, customer login, job queue or
@@ -87,10 +88,9 @@ flowchart TD
     M --> N[Save DOCX in temp]
 ```
 
-In a fresh run through `app.cli`, Azure access is required, while Foundry
-enrichment and image generation are explicitly disabled by the CLI wrapper. In
-reuse mode, the script also skips live Azure discovery and Application Insights
-telemetry.
+In a fresh run through `app.cli`, Azure access is required. AI enrichment is
+disabled unless explicitly enabled, and image generation is disabled. Reuse
+skips model calls, live Azure discovery and Application Insights telemetry.
 
 ## 4. Files and data
 
@@ -142,13 +142,14 @@ discovery and optional integrations. Treat that file as **trusted executable
 Bash configuration**, not as a safe data-only document. Do not copy its
 credentials into documentation or share them with customers.
 
-Both modes launched through `app.cli` explicitly disable model enrichment and
-AI image generation. Offline reuse also disables Azure discovery and
-Application Insights telemetry. Direct runs of `generate_evidences.sh` use its
-environment-file settings and defaults, which can enable optional Foundry
-features; inspect those settings before a direct run if external model calls
-are not allowed. The script sources `ENV_FILE` (default: `.env` in the current
-working directory), so treat it as trusted executable Bash configuration.
+The CLI enables local model enrichment only with `--enable-ai-enrichment`;
+offline reuse always disables model calls, Azure discovery and telemetry.
+Invalid VNet model summaries are retried up to three times; if validation
+still fails, report generation stops with the VNet position and error reason.
+Direct script runs default `MODEL_ENRICHMENT_ENABLED` and
+`FOUNDRY_IMAGE_GENERATION_ENABLED` to `0`; trusted environment-file settings
+may override them. The script sources `ENV_FILE` (default: `.env` in the
+current working directory), so treat it as trusted executable Bash configuration.
 
 ## 5. Running the generator
 
@@ -505,7 +506,8 @@ requirements matrix, SLO plan, RACI, DR test plan or implementation roadmap.
 | `render_reference_diagram()` | Draw a fixed proposed design using named Azure icons. | It is illustrative and not customer-specific reasoning. |
 | `azure_icon()` | Render a bundled SVG icon for use in a PNG. | Requires the icon file and `resvg-py`. |
 | `add_heading()`, `add_table()`, `add_diagram()` | Format report content and insert diagrams into Word. | Formatting depends in part on the template and Word rendering. |
-| `invoke_network_design_agent()` | Optional Foundry-backed enrichment. | Not used in offline reuse; output needs verification and may require data-sharing approval. |
+| `enrich_network()` | Optional local Ollama network review. | Experimental, partial inventory only; human verification required. |
+| `invoke_network_design_agent()` | Legacy Foundry-backed implementation retained in the script. | Not called by the enrichment toggle. |
 
 Most collection and document-generation helpers live inside the large
 [generate_evidences.sh](../generate_evidences.sh) file rather than in
@@ -541,15 +543,20 @@ customer/vendor processes.
 |---|---|
 | Is Copilot required for local diagrams? | No. |
 | Is a model required for offline reuse? | No; model enrichment and AI image generation are disabled. |
-| Does fresh discovery through the Python CLI call AI services? | No; the CLI disables model enrichment and image generation. Direct script runs depend on environment settings. |
+| Does fresh discovery through the Python CLI call AI services? | Not by default. `--enable-ai-enrichment` calls local Ollama for per-VNet summaries; image generation stays disabled. |
 | Does Git-ignore protect customer data? | No; use access controls, retention and secure storage. |
 | Is the inventory always complete? | No; visibility, permissions, API failures and collector coverage affect it. |
 | Are proposed designs deployed resources? | No; they are illustrative target patterns. |
 | Is this ready for multiple customers as a hosted service? | No. Shared temp paths and lack of a hosted API, authentication and isolation require further engineering. |
 
-Foundry enrichment can transmit evidence outside the local machine when
-enabled. Review the exact implementation and obtain customer approval before
-enabling it; do not assume the inventory is sanitized for external services.
+Local enrichment sends compact per-VNet address-space and associated-resource
+type summaries to Ollama on `127.0.0.1:11434`; resource IDs are not included
+in the model prompt or generated VNet points. The model describes a possible
+usage only; it does not confirm workload purpose or produce recommendations.
+The integration does not use a remote endpoint or implement RAG.
+Ensure the Ollama server itself is trusted and configured to use local models,
+and obtain customer approval before processing their data. Optional Foundry
+image generation on direct script runs is a separate external integration.
 Use least-privilege read access for Azure discovery.
 
 ## 13. Troubleshooting
@@ -638,4 +645,4 @@ This is a possible future architecture, **not the current implementation**.
 | VNet peering | An Azure network relationship; it does not by itself prove a particular end-to-end traffic path. |
 | NVA | Network virtual appliance, often a third-party network/security product hosted on a VM. |
 | Reference diagram | A generic proposed design pattern, not a discovery result. |
-| Foundry enrichment | Optional model-based analysis; not needed by offline reuse. |
+| Ollama enrichment | Experimental local network analysis; not used in offline reuse. |

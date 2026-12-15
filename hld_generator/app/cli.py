@@ -59,6 +59,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Render temp/inventory.json (or resources.json) offline, without Azure or model calls.",
     )
     parser.add_argument(
+        "--enable-ai-enrichment", action="store_true",
+        help="Add experimental network review using local Ollama gemma3:1b (fresh discovery only).",
+    )
+    parser.add_argument(
         "--management-group",
         help="Management group whose hierarchy is queried; does not restrict subscription scope.",
     )
@@ -82,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--subscription cannot be combined with --list")
     if args.list and args.reuse_inventory:
         parser.error("--reuse-inventory cannot be combined with --list")
+    if args.enable_ai_enrichment and (args.list or reuse):
+        parser.error("--enable-ai-enrichment requires fresh discovery, not --list or offline reuse")
 
     try:
         management_group = args.management_group
@@ -142,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
                 str(args.template.resolve()), str(output.resolve()),
                 "--inventory-only" if reuse else "--account-visible",
                 ",".join(item.id for item in selected),
+                "1" if args.enable_ai_enrichment else "0",
             ],
             check=False,
             env={

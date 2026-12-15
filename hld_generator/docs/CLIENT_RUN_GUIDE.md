@@ -91,6 +91,42 @@ python -m app.cli --management-group '<management-group-id>' `
 exist. On Windows, the Python CLI starts the Bash script, so Git Bash must be
 installed and discoverable as `bash`.
 
+### Optional: test local AI network review
+
+AI enrichment is **off by default**. To test it, install
+[Ollama](https://ollama.com/download) on the same machine and start its local
+server. Download the model once:
+
+```powershell
+ollama pull gemma3:1b
+```
+
+In the VS Code terminal, run fresh discovery with the explicit switch:
+
+```powershell
+python -m app.cli --management-group '<management-group-id>' `
+  --subscription '<subscription-id>' --enable-ai-enrichment
+```
+
+Without the switch, no model is called. The toggle is incompatible with
+`--reuse-inventory`, which remains an offline, no-model workflow. The experimental enrichment creates a concise set of points for each VNet:
+subscription, region, address space, subnets, associated resource types, and
+peering details. It may add a cautious, AI-generated possible usage based only
+on the associated resource types. This is not a confirmed workload purpose.
+It does not produce recommendations, retrieve company standards, or use
+Foundry. It sends a compact per-VNet summary to the Ollama server at
+`127.0.0.1:11434`; Azure resource IDs are not included in that model prompt or
+the AI-generated report points. Invalid model summaries are retried up to
+three times for the affected VNet. If all attempts fail, or the server or model
+is unavailable, report generation stops with an error; run without the switch
+to generate the deterministic report. A retry of the full command performs
+fresh discovery again.
+
+Run Ollama locally with cloud features disabled if required by your data
+policy. A local endpoint alone does not establish that the Ollama service or
+machine is trusted. Customer approval and secure handling are still required.
+`OLLAMA_PORT` can select another loopback port if needed.
+
 ## Option 2: Run in Azure Cloud Shell after uploading the ZIP
 
 In Azure Portal, open **Cloud Shell** in **Bash** mode. Upload

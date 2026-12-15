@@ -1,4 +1,5 @@
 import ast
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -57,6 +59,10 @@ if args[:2] == ["account", "list"]:
     ]
 elif args[:2] == ["account", "show"]:
     result = {"name": "Chosen subscription", "tenantId": "test-tenant", "state": "Enabled"}
+elif args[:3] == ["network", "vnet", "list"] and os.environ.get("AZ_TEST_VNET"):
+    result = json.loads(os.environ["AZ_TEST_VNET"])
+elif args[:3] == ["network", "nic", "list"] and os.environ.get("AZ_TEST_NIC"):
+    result = json.loads(os.environ["AZ_TEST_NIC"])
 elif args[:2] == ["vmss", "list"] and os.environ.get("AZ_TEST_VMSS"):
     result = json.loads(os.environ["AZ_TEST_VMSS"])
 elif args[:2] == ["graph", "query"]:
@@ -82,7 +88,8 @@ print(json.dumps(result), flush=True)
 
 @unittest.skipUnless(find_bash(), "Bash is required")
 class CliGeneratorTests(unittest.TestCase):
-    def run_generator(self, directory, reuse, selected=ONE, hierarchy_available=True, vmss=None):
+    def run_generator(self, directory, reuse, selected=ONE, hierarchy_available=True, vmss=None,
+                      ai=None, vnet=None, nic=None, ollama_port=None):
         root = Path(directory)
         bin_dir = root / "bin"
         bin_dir.mkdir()
@@ -127,6 +134,12 @@ class CliGeneratorTests(unittest.TestCase):
         environment.pop("APPLICATIONINSIGHTS_CONNECTION_STRING", None)
         if vmss is not None:
             environment["AZ_TEST_VMSS"] = json.dumps(vmss)
+        if vnet is not None:
+            environment["AZ_TEST_VNET"] = json.dumps(vnet)
+        if nic is not None:
+            environment["AZ_TEST_NIC"] = json.dumps(nic)
+        if ollama_port is not None:
+            environment["OLLAMA_PORT"] = str(ollama_port)
         (root / ".env").write_text(
             "DISCOVERY_ENABLED=0\n"
             "MODEL_ENRICHMENT_ENABLED=1\n"
@@ -143,7 +156,7 @@ class CliGeneratorTests(unittest.TestCase):
                 find_bash(), "-c", command, "--", "test-mg",
                 str(ROOT / "template_lld.docx"), "report.docx",
                 "--inventory-only" if reuse == "1" else "--account-visible", selected,
-            ],
+            ] + ([] if ai is None else [ai]),
             cwd=root,
             env=environment,
             text=True,
@@ -151,6 +164,98 @@ class CliGeneratorTests(unittest.TestCase):
             timeout=180,
         )
         return result
+
+    def test_explicit_ai_enrichment_adds_local_review_to_report(self):
+        requests = []
+        statuses = [200]
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                if statuses[0] != 200:
+                    self.send_response(statuses[0])
+                    self.end_headers()
+                    return
+                review = (
+                    {"possible_usage": "May support application workloads.",
+                     "based_on_resource_types": ["Unknown"]}
+                    if len(requests) == 1 else
+                    {"possible_usage": "May support application workloads.",
+                     "based_on_resource_types": ["Microsoft.Network/networkInterfaces"]}
+                )
+                body = json.dumps({
+                    "done": True, "done_reason": "stop",
+                    "response": json.dumps(review),
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                vnet_id = f"/subscriptions/{ONE}/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/test"
+                result = self.run_generator(
+                    directory, "0", ai="1", ollama_port=server.server_port,
+                    vnet=[{
+                        "id": vnet_id, "name": "test", "location": "eastus",
+                        "addressSpace": {"addressPrefixes": ["10.0.0.0/16"]},
+                        "subnets": [{"id": vnet_id + "/subnets/app", "name": "app"}],
+                    }],
+                    nic=[{
+                        "id": vnet_id + "/networkInterfaces/nic",
+                        "name": "nic",
+                        "type": "Microsoft.Network/networkInterfaces",
+                        "ipConfigurations": [{
+                            "subnet": {"id": vnet_id + "/subnets/app"},
+                        }],
+                    }],
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len(requests), 2)
+                self.assertIn("Retrying (2/3)", result.stdout)
+                self.assertEqual(requests[0]["model"], "gemma3:1b")
+                self.assertNotIn(vnet_id, requests[0]["prompt"])
+                self.assertNotIn("/subscriptions/", requests[0]["prompt"])
+                document = Document(Path(directory) / "temp" / "report.docx")
+                text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+                self.assertIn("May support application workloads.", text)
+                self.assertIn("Possible usage", text)
+                self.assertIn("test", text)
+                self.assertIn("app", text)
+                self.assertIn("Microsoft.Network/networkInterfaces", text)
+                self.assertNotIn(vnet_id, text)
+                self.assertNotIn("/subscriptions/", text)
+            statuses[0] = 503
+            with tempfile.TemporaryDirectory() as directory:
+                result = self.run_generator(
+                    directory, "0", ai="1", ollama_port=server.server_port,
+                    vnet=[{
+                        "id": vnet_id, "name": "test",
+                        "subnets": [{"id": vnet_id + "/subnets/app", "name": "app"}],
+                    }],
+                    nic=[{
+                        "id": vnet_id + "/networkInterfaces/nic",
+                        "name": "nic",
+                        "type": "Microsoft.Network/networkInterfaces",
+                        "ipConfigurations": [{
+                            "subnet": {"id": vnet_id + "/subnets/app"},
+                        }],
+                    }],
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Ollama returned HTTP 503", result.stderr)
+                self.assertFalse((Path(directory) / "temp" / "report.docx").exists())
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
     def assert_report(self, root, result, hierarchy=True):
         log_path = root / "az.log"
