@@ -1,4 +1,4 @@
-"""Read Azure VM activity and Recovery Services backup evidence."""
+"""Read Azure resource activity and Recovery Services backup evidence."""
 
 import json
 import re
@@ -241,13 +241,18 @@ def collect_evidence(groups, resources, client=None, days=90):
     start_text, end_text = start.isoformat().replace("+00:00", "Z"), end.isoformat().replace("+00:00", "Z")
     evidence = {
         "window_start_utc": start_text, "window_end_utc": end_text,
-        "activity": [], "backups": [], "backup_jobs": [], "coverage": [],
+        "activity": [], "resource_activity": [], "backups": [], "backup_jobs": [], "coverage": [],
         "resource_updates": {}, "recovery_configuration": [],
     }
     selected = {(sid.casefold(), rg.casefold()) for sid, rg in groups}
     vms = {
         r["resource_id"].casefold(): r for r in resources
         if r.get("resource_type", "").casefold() == VM_TYPE and r.get("resource_id")
+        and (r["subscription_id"].casefold(), r["resource_group"].casefold()) in selected
+    }
+    scoped_resources = {
+        r["resource_id"].casefold(): r for r in resources
+        if r.get("resource_id")
         and (r["subscription_id"].casefold(), r["resource_group"].casefold()) in selected
     }
 
@@ -285,9 +290,9 @@ def collect_evidence(groups, resources, client=None, days=90):
         return values, state
 
     for sid, rg in groups:
-        scoped = [identifier for identifier, vm in vms.items()
-                  if vm["subscription_id"].casefold() == sid.casefold()
-                  and vm["resource_group"].casefold() == rg.casefold()]
+        scoped = [identifier for identifier, resource in scoped_resources.items()
+                  if resource["subscription_id"].casefold() == sid.casefold()
+                  and resource["resource_group"].casefold() == rg.casefold()]
         if not scoped:
             continue
         try:
@@ -299,29 +304,36 @@ def collect_evidence(groups, resources, client=None, days=90):
                 },
             ))
         except ArmError as error:
-            coverage(f"{sid}/{rg}", "VM Activity Log", "Unavailable", str(error))
+            coverage(f"{sid}/{rg}", "Resource Activity Log", "Unavailable", str(error))
             for identifier in scoped:
                 evidence["resource_updates"][identifier] = {
-                    "usage_evidence": f"VM Activity Log query unavailable: {error}",
+                    "usage_evidence": f"Resource Activity Log query unavailable: {error}",
                     "last_activity": "Unavailable",
                 }
             continue
-        coverage(f"{sid}/{rg}", "VM Activity Log", "Available",
+        coverage(f"{sid}/{rg}", "Resource Activity Log", "Available",
                  "All returned pages read. Management-plane events only; not guest logins or workload usage. Retention/ingestion gaps remain possible.")
+        scoped_set = set(scoped)
+        events_by_resource = {identifier: [] for identifier in scoped}
+        for event in events:
+            candidate = str(event.get("resourceId", "")).casefold().rstrip("/")
+            while candidate:
+                if candidate in scoped_set:
+                    events_by_resource[candidate].append(event)
+                    break
+                candidate = candidate.rpartition("/")[0]
         for identifier in scoped:
-            relevant = [
-                event for event in events
-                if str(event.get("resourceId", "")).casefold() == identifier
-                or str(event.get("resourceId", "")).casefold().startswith(identifier + "/")
-            ]
+            relevant = events_by_resource[identifier]
             relevant.sort(key=lambda event: event.get("eventTimestamp", ""), reverse=True)
-            evidence["activity"].extend(activity_row(event) for event in relevant)
+            evidence["resource_activity"].extend(activity_row(event) for event in relevant)
+            if identifier in vms:
+                evidence["activity"].extend(activity_row(event) for event in relevant)
             users = [event for event in relevant if caller_type(event) == "User (token claims)"]
             update = {
                 "usage_evidence": (
-                    f"{len(relevant)} VM/child management events returned over {days} days; "
+                    f"{len(relevant)} resource/child management events returned over {days} days; "
                     f"{len(users)} events with user token claims (events, not unique actions). "
-                    "No events does not prove the VM is unused."
+                    "No events does not prove the resource is unused."
                 ),
                 "last_activity": (
                     f"Latest management event: {relevant[0].get('eventTimestamp', 'Not returned')}"
@@ -464,16 +476,19 @@ def collect_evidence(groups, resources, client=None, days=90):
                     ])
                 if vault_scope in selected:
                     returned_backups = [j for j in jobs or [] if (j.get("properties") or {}).get("operation") == "Backup"]
-                    evidence["resource_updates"][vault_id.casefold()] = {
-                        "usage_evidence": (
-                            f"{len(items)} protected items returned. " if items is not None else "Protected items unavailable. "
-                        ) + (
-                            f"{len(returned_backups)} Backup jobs returned for requested window; see Backup jobs and Evidence coverage."
-                            if jobs_state == "Available" else
-                            f"Backup jobs {jobs_state.lower()}; {len(returned_backups)} observed, not a complete count."
-                        ),
-                        "last_activity": "See per-item last backup/recovery point and vault-scoped jobs; not all history is guaranteed retained.",
-                    }
+                    update = evidence["resource_updates"].setdefault(vault_id.casefold(), {})
+                    backup_text = (
+                        f"{len(items)} protected items returned. " if items is not None else "Protected items unavailable. "
+                    ) + (
+                        f"{len(returned_backups)} Backup jobs returned for requested window; see Backup jobs and Evidence coverage."
+                        if jobs_state == "Available" else
+                        f"Backup jobs {jobs_state.lower()}; {len(returned_backups)} observed, not a complete count."
+                    )
+                    update["usage_evidence"] = (update.get("usage_evidence", "") + " " + backup_text).strip()
+                    update["last_activity"] = (
+                        update.get("last_activity", "") +
+                        " See per-item last backup/recovery point and vault-scoped jobs; not all history is guaranteed retained."
+                    ).strip()
     for identifier, vm in vms.items():
         update = evidence["resource_updates"].setdefault(identifier, {})
         rows = protected[identifier]

@@ -21,14 +21,70 @@ into a **new folder**, not over the old upload:
 workdir="resource_analysis_fresh_$(date +%Y%m%d_%H%M%S)"
 unzip resource_analysis_cloud_shell.zip -d "$workdir"
 cd "$workdir"
-bash run_cloud_shell.sh
 ```
 
-The ZIP includes the current `resource_groups.resolved.csv`. Review its
-subscription/RG pairs before running; use a different populated resolved list
-for a different client. Treat this scoped ZIP as private. It excludes previous
-resource inventories, reports/evidence, review/error exports, tests, caches and
-local virtual environments. Source tests remain in the repository.
+Review the resolved list before running and use a separate list for each client.
+Treat the package and inputs as private; do not include previous inventories,
+reports, review/error exports or local environments when sharing a ZIP.
+
+The included `Azureresourcegroups 1.csv` is an Azure portal RG export. From
+the extracted folder, run:
+
+```bash
+python3 resolve_resource_groups.py --input "Azureresourcegroups 1.csv" \
+  --output client_resource_groups.resolved.csv
+```
+
+Inspect `client_resource_groups.resolved.review.csv`, correct unresolved rows or
+permissions, and rerun with a new output name before proceeding. The resolver
+does not overwrite existing outputs. When all intended groups are resolved:
+
+```bash
+python3 run_batches.py --groups client_resource_groups.resolved.csv
+```
+
+The portal links identify the subscription IDs; the resolver verifies names and
+accessible resource groups. The included CSV contains customer data and should
+only be shared with authorized recipients.
+
+### Automatic batches and resume
+
+For long runs, extract the package to a **mounted, persistent** `clouddrive`,
+and run the resolver above before starting `run_batches.py`. It creates batches
+of five RGs by default, then processes them sequentially:
+
+```bash
+python3 run_batches.py --groups client_resource_groups.resolved.csv
+```
+
+The command prints the run directory and an exact `--resume` command. After a
+Cloud Shell interruption, return to the same extracted folder and use that
+command, for example:
+
+```bash
+python3 run_batches.py --resume "batch_runs/run-EXAMPLE"
+```
+
+Completed batches are skipped only if their workbook and evidence JSON exist.
+An interrupted or failed batch is run again from the beginning with new output
+names; partial outputs are not overwritten. Collection errors stop the run;
+fix the error before resuming. Each batch produces its own workbook and JSON
+under its run directory; they are not merged. Inspect coverage warnings even
+when a batch completes. Batch CSVs and reports contain customer information.
+
+To choose smaller batches or a shorter window when creating a new run:
+
+```bash
+python3 run_batches.py --groups client_resource_groups.resolved.csv --batch-size 2 --days 90
+```
+
+Resume retains the original settings and validates the batch CSVs against their
+manifest. For different groups or settings, start a new run. Do not edit batch
+files or run the single-batch launcher concurrently in the same folder:
+`resources.csv` and `resource_analysis_errors.csv` are replaced by each batch.
+Automatic batching does **not** prevent Cloud Shell's inactivity timeout or
+resume while Cloud Shell is offline; reopen Cloud Shell and run `--resume`.
+One large RG may still take longer than a session.
 
 The launcher:
 
@@ -90,13 +146,12 @@ evidence. These code updates do not resume a terminated in-memory collection.
 
 ## Setup
 
-Upload this folder's Python files, requirements and CSV templates to
+Upload this folder's Python files, requirements and resource-group CSV to
 Azure Cloud Shell **Bash**. No HLD generator files are required. Run from
 the uploaded folder:
 
 ```bash
 python3 -m pip install --user -r requirements.txt
-cp -n resources.example.csv resources.csv
 ```
 
 Use `resource_groups.resolved.csv` as the RG input for both assessment and the
@@ -104,7 +159,7 @@ resource-inventory script. If needed, generate it using the resolver below.
 Populate `resources.csv` with the client's resource inventory export or run
 `bash run_resource_analysis.sh` from this folder to collect it using the resolved
 RG list. The inventory script overwrites `resources.csv` and its error CSV.
-`--collect-evidence` enriches supplied VM evidence, and
+`--collect-evidence` enriches supplied resource activity and VM backup evidence, and
 `--collect-dependencies` discovers configured resource references across the
 selected subscriptions. Cloud Shell uses its existing Azure login; verify
 `az account show` first.
@@ -140,8 +195,8 @@ updating the script; existing Excel files are not changed in place.
 
 ## Input 1: resource groups
 
-Both scripts use [resource_groups.resolved.csv](resource_groups.resolved.csv)
-by default; they do not fall back to the example or unresolved group files.
+Both scripts use `resource_groups.resolved.csv`
+by default; they do not fall back to unresolved group files.
 The assessment's `--groups` option remains available for an explicit override.
 Each resolved row needs:
 
@@ -158,7 +213,7 @@ the scope. Duplicate pairs and placeholder values are rejected.
 After `az login` (or using Cloud Shell's existing login), run:
 
 ```bash
-python3 resolve_resource_groups.py --input resource_groups.example.csv \
+python3 resolve_resource_groups.py --input "Azureresourcegroups 1.csv" \
   --output resource_groups.resolved.csv
 ```
 
@@ -167,7 +222,8 @@ CLI commands. It refreshes the accessible subscription list and lists RGs using
 explicit subscription IDs; it does not change the default subscription. It
 accepts the current mixed input: `subscription_id,resource_group` CSV rows
 (UUID may be blank) and tab-separated `RG name<TAB>subscription display name`
-rows. Display names are matched exactly, ignoring case. Existing UUIDs are
+rows, and Azure portal RG CSV exports with `NAME`, `SUBSCRIPTION` and
+`RESOURCE LINK` columns. Display names are matched exactly, ignoring case. Existing UUIDs are
 verified, not replaced with guesses.
 
 The new output has the two columns expected by analysis; duplicate
@@ -188,8 +244,8 @@ python3 analysis.py --groups resource_groups.resolved.csv --resources resources.
 
 ## Input 2: resource inventory
 
-Fill `resources.csv` from the copied [resources.example.csv](resources.example.csv),
-one row per resource. These columns are required:
+Generate `resources.csv` using the inventory script, or supply your own CSV
+with one row per resource. These columns are required:
 `subscription_id`, `resource_group`, `resource_name`,
 `resource_type`. Other supported columns are:
 
@@ -277,7 +333,7 @@ dependencies, backup/retention obligations and approved change procedures.
 The inventory export can contain sensitive customer information; store the
 input and output securely and share only with authorized people.
 
-## Collect VM activity and backup evidence
+## Collect resource activity and backup evidence
 
 With an existing `az login`, and exported resource IDs:
 
@@ -324,8 +380,10 @@ log exports/retention and is not collected by this implementation.
 
 Additional workbook sheets:
 
-- **VM activity:** event time, caller, caller classification, operation, status
-  and event/correlation IDs for VMs and child resources. Pagination is followed.
+- **Resource activity:** management events for inventoried resource IDs across all
+  types; events on child IDs are assigned to the closest inventoried parent.
+  **VM activity** preserves the VM-specific view. Event time, caller, caller
+  classification, operation, status and IDs are shown. Pagination is followed.
   Human-user classification requires token claims; automation without enough
   claims is `Unknown`. An event actor is not automatically the resource owner.
 - **Backup items:** Recovery Services protected items, protection state,
@@ -419,9 +477,26 @@ No roles, diagnostic settings, agents or retention settings are changed.
 | Azure SQL databases / elastic pools | CPU, I/O, sessions/connections where advertised; database short-/long-term retention configuration and replication links. Not direct database or Query Store access. |
 | Storage accounts | Account and blob/file service transactions/bytes/capacity where advertised; versioning/soft-delete/restore and container legal-hold/immutability indicators, lifecycle configuration. Blob contents and file data are not read. |
 | Application Gateway, load balancer, Azure Firewall, VPN gateway, Front Door profile | Selected request, connection, byte or throughput metrics where advertised; network ARM-ID references/state and existing diagnostic destinations. Not packet capture or effective-route validation. |
-| Alerts / action groups | Current enabled/state, monitored scopes and evaluation settings where supported. This does not collect alert firing history. |
+| Alerts / action groups | Selected-RG metric, activity-log, scheduled-query and smart-detector rules and selected-RG action groups: scope, enabled state and email notification contacts where returned. No alert firing history. |
 | Application Insights / Log Analytics | Selected advertised metrics; workspace linkage, sampling and retention settings where available. Missing or unsupported metrics are not zero values. |
 | Other resource types | Explicit metric-profile gap plus attempted existing diagnostic-destination discovery. They are not labeled idle or safe to remove. |
+
+The **Resource type coverage** sheet counts inventoried resources by type and
+shows whether a metric profile exists and whether any metric data was returned.
+The inventory is limited to resources returned by Azure CLI; child and extension
+resources may be missing. See resource-level assessment, dependency and
+coverage sheets for evidence and gaps. Configured references do not prove traffic.
+
+The **Alert contacts** sheet shows exact or broader-scope potential matches,
+rule and action-group enabled states, and returned email addresses. Matching
+scope does not prove that the rule condition applies or fired. Recipients are
+notification contacts, **not verified owners**. Alert rules and action groups
+are queried only when inventoried in selected RGs; referenced action groups
+outside those RGs are not queried and their recipients are unknown. Missing or
+failed reads appear in usage coverage; other alert types are not mapped.
+Email addresses are included in both the workbook and private evidence JSON;
+secure and share these files only with authorized recipients. Webhook URLs and
+arbitrary action-group configuration are not included by this collector.
 
 Metric names/aggregations are checked against the resource's metric definitions.
 Queries use seven-day chunks with requested hourly buckets; the service's returned

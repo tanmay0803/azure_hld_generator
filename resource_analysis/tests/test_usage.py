@@ -12,7 +12,7 @@ from openpyxl import load_workbook
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analysis import create_report, main
 from arm_client import ArmError
-from usage import collect_logs, collect_usage, summarize_metric
+from usage import collect_alert_contacts, collect_logs, collect_usage, summarize_metric
 
 
 SUB = "11111111-1111-4111-8111-111111111111"
@@ -59,6 +59,54 @@ class UsageClient:
 
 
 class UsageTests(unittest.TestCase):
+    def test_alert_contacts_include_exact_and_broad_scopes_without_claiming_ownership(self):
+        prefix = f"/subscriptions/{SUB}/resourceGroups/rg/providers/Microsoft.Insights/"
+        group_id = prefix + "actionGroups/team"
+        alert_id = prefix + "metricAlerts/alert"
+        group = {**RESOURCE, "resource_id": group_id, "resource_type": "Microsoft.Insights/actionGroups"}
+        alert = {**RESOURCE, "resource_id": alert_id, "resource_type": "Microsoft.Insights/metricAlerts"}
+
+        class Client:
+            def request(self, path, *, params):
+                if path == group_id:
+                    return {"properties": {"enabled": False, "emailReceivers": [
+                        {"emailAddress": "team@example.invalid", "secret": "never-export"},
+                    ]}}
+                return {"properties": {
+                    "enabled": True, "scopes": [APP, f"/subscriptions/{SUB}/resourceGroups/rg"],
+                    "targetResourceTypes": ["Microsoft.Web/sites"],
+                    "actions": [{"actionGroupId": group_id}],
+                }}
+
+        rows, coverage = collect_alert_contacts([RESOURCE, group, alert], Client())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], APP)
+        self.assertEqual(rows[0][4], "Exact resource")
+        self.assertEqual(rows[0][6], "False")
+        self.assertEqual(rows[0][7], "team@example.invalid")
+        self.assertIn("not verified resource owners", rows[0][8])
+        self.assertNotIn("never-export", json.dumps(rows))
+        self.assertEqual(len(coverage), 2)
+
+    def test_external_action_group_and_failed_alert_are_reported(self):
+        prefix = f"/subscriptions/{SUB}/resourceGroups/rg/providers/Microsoft.Insights/"
+        alert = {**RESOURCE, "resource_id": prefix + "metricAlerts/alert", "resource_type": "Microsoft.Insights/metricAlerts"}
+        external = f"/subscriptions/{SUB}/resourceGroups/other/providers/Microsoft.Insights/actionGroups/team"
+        class Client:
+            def request(self, path, *, params):
+                return {"properties": {"scopes": [f"/subscriptions/{SUB}/resourceGroups/rg"],
+                                       "actions": [{"actionGroupId": external}]}}
+        rows, _ = collect_alert_contacts([RESOURCE, alert], Client())
+        app_row = next(row for row in rows if row[0] == APP)
+        self.assertEqual(app_row[4], "Broader scope; potential match")
+        self.assertIn("recipients unknown", app_row[8])
+        class FailureClient:
+            def request(self, path, *, params):
+                raise ArmError("forbidden")
+        rows, coverage = collect_alert_contacts([RESOURCE, alert], FailureClient())
+        self.assertEqual(rows, [])
+        self.assertEqual(coverage[0][2], "Unavailable")
+
     def test_metrics_and_backup_config_preserve_evidence_without_secrets(self):
         client = UsageClient()
         result = collect_usage([RESOURCE], client=client, days=8)
@@ -100,6 +148,8 @@ class UsageTests(unittest.TestCase):
                 writer.writerow({**RESOURCE, "confirmed_owner": "Team A", "usage_evidence": "Export evidence"})
             before = resources.read_bytes()
             usage = collect_usage([RESOURCE], client=UsageClient(), days=1)
+            usage["alert_contacts"] = [[APP, RESOURCE["resource_type"], "alert", "True", "Exact resource",
+                                        "group", "True", "=unsafe@example.invalid", "contact only"]]
             evidence = {
                 "activity": [], "backups": [], "backup_jobs": [], "coverage": [],
                 "resource_updates": {}, "recovery_configuration": [],
@@ -125,6 +175,9 @@ class UsageTests(unittest.TestCase):
             self.assertEqual(book["Dependencies"]["I2"].value, "plan")
             self.assertIn("configured arm references", book["RG summary"]["H2"].value.casefold())
             self.assertEqual(book["Usage metrics"].max_row, 2)
+            self.assertEqual(book["Alert contacts"]["H2"].value, "'=unsafe@example.invalid")
+            self.assertEqual(book["Resource type coverage"]["B2"].value, 1)
+            self.assertEqual(book["Resource type coverage"]["D2"].value, 1)
             self.assertEqual(book["RG summary"]["A2"].fill.fgColor.rgb, "00C6EFCE")
             self.assertIn("Hold", book["RG summary"]["F2"].value)
             self.assertIn("App backup schedule", book["RG summary"]["I2"].value)
@@ -136,6 +189,7 @@ class UsageTests(unittest.TestCase):
             book.close()
             snapshot = json.loads(output.with_suffix(".evidence.json").read_text())
             self.assertEqual(snapshot["usage_metrics"], usage["usage_metrics"])
+            self.assertEqual(snapshot["alert_contacts"][0][7], "=unsafe@example.invalid")
             self.assertEqual(snapshot["dependencies"], dependencies["edges"])
             self.assertIn("recovery_configuration", snapshot)
 

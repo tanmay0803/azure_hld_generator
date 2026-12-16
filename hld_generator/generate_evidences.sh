@@ -422,6 +422,9 @@ python3 - <<'PY' || { echo "ERROR: Azure discovery failed. LLD generation stoppe
 import json, os, shutil, subprocess, sys
 from pathlib import Path
 
+sys.path.insert(0, os.environ["HLD_GENERATOR_ROOT"])
+from app.update_manager import collect_update_manager
+
 MG_ID = os.environ["MG_ID"]
 discovery_file = Path(os.environ["DISCOVERY"])
 inventory_file = Path(os.environ["INVENTORY"])
@@ -690,7 +693,7 @@ def run_azure_cli_json(sid, args, setting_label):
         return None
 
 
-def arg_query(sid, query, expected_types=()):
+def arg_query(sid, query, expected_types=(), unavailable_on_failure=False):
     # az.cmd interprets embedded newlines instead of forwarding the whole KQL.
     query = " ".join(line.strip() for line in query.splitlines() if line.strip())
     records = []
@@ -715,10 +718,11 @@ def arg_query(sid, query, expected_types=()):
                 raise RuntimeError("Azure Resource Graph pagination failed; inventory is incomplete.")
             print(
                 f"WARNING: Azure Resource Graph query failed for subscription {sid} "
-                f"(exit code {process.returncode}); using CLI fallback where available.",
+                f"(exit code {process.returncode}); "
+                + ("evidence is unavailable." if unavailable_on_failure else "using CLI fallback where available."),
                 file=sys.stderr,
             )
-            return []
+            return None if unavailable_on_failure else []
         try:
             result = json.loads(process.stdout)
         except json.JSONDecodeError as error:
@@ -1853,7 +1857,11 @@ Resources
             ),
         )
 
+    update_manager = collect_update_manager(
+        lambda query: arg_query(sid, query, unavailable_on_failure=True)
+    )
     s["inventory"] = {
+        "update_manager": update_manager,
         "resource_groups": rgs,
         "vnets": vnets,
         "subnets": subnet_rows,
@@ -1986,6 +1994,7 @@ from docx.oxml.ns import qn
 sys.path.insert(0, os.environ["HLD_GENERATOR_ROOT"])
 from app.diagrams import render_management_hierarchy, render_network_topology
 from app.reference_diagrams import render_reference_diagram
+from app.update_manager import build_update_manager_report, render_update_manager
 
 def generate_proposed_solution_image():
     """Generate an illustrative target-state image through an Azure OpenAI deployment."""
@@ -6377,6 +6386,36 @@ add_para(
     "does not claim compliance merely from the existence of a resource; policy and "
     "security assessment results should be used for compliance evidence."
 )
+add_heading("Azure Update Manager", 3)
+add_para(
+    "Azure VM and Azure Arc-enabled server evidence from Azure Resource Graph. "
+    "Assessment results are retained for up to 7 days and installation history "
+    "for up to 30 days. Missing records do not establish patch compliance or "
+    "that Update Manager is disabled. Successful queries reflect only resources "
+    "visible to the discovery identity and may be partial. Snapshot timing may "
+    "differ from the portal. Dynamic assignment membership is not evaluated."
+)
+update_report = build_update_manager_report(subs)
+add_table(["Subscription", "Evidence", "Collection status", "Queried at (UTC)"], update_report["coverage"])
+update_image = render_update_manager(update_report, output)
+if update_image:
+    add_diagram(update_image)
+    add_caption("Figure: Azure Update Manager collected evidence (not a compliance assessment)")
+for heading, key, headers in (
+    ("Latest update assessments", "assessments",
+     ["Subscription", "Machine", "Type", "Last modified (UTC)", "Critical", "Security", "Reboot pending"]),
+    ("Latest update installations", "installations",
+     ["Subscription", "Machine", "Type", "Last modified (UTC)", "Status", "Installed", "Failed", "Pending", "Reboot"]),
+    ("In-guest maintenance schedules", "schedules",
+     ["Subscription", "Schedule", "Start", "Time zone", "Recurrence", "Duration"]),
+    ("Maintenance assignments", "assignments",
+     ["Subscription", "Schedule", "Target", "Target type", "Schedule scope", "Dynamic filters"]),
+):
+    add_heading(heading, 3)
+    if update_report[key]:
+        add_table(headers, update_report[key])
+    else:
+        add_para("No records collected or evidence unavailable; see collection status above.")
 
 add_heading("5.3 Virtual Machines", 2)
 for s in subs:

@@ -127,6 +127,23 @@ policy. A local endpoint alone does not establish that the Ollama service or
 machine is trusted. Customer approval and secure handling are still required.
 `OLLAMA_PORT` can select another loopback port if needed.
 
+### Azure Update Manager evidence
+
+The Infrastructure Hardening section includes Azure VM and Azure Arc-enabled
+server update assessments, latest retained installation results, in-guest
+maintenance schedules and assignment records. A locally generated Pillow image
+summarizes collected record counts; it is not a compliance score. Dynamic scope
+filters are shown, but membership is not evaluated. Resource Graph access is
+required, and unavailable queries are identified in the report. Successful
+queries only cover resources visible to the discovery identity and can be
+partial; the report records query times and may differ from the live portal. Assessment
+and installation results are retained for up to 7 and 30 days respectively;
+missing records do not mean that patching is disabled or compliant.
+
+Offline inventory reuse uses only previously saved evidence. Older inventories
+without Update Manager data show it as unavailable; run fresh discovery to
+collect it.
+
 ## Option 2: Run in Azure Cloud Shell after uploading the ZIP
 
 In Azure Portal, open **Cloud Shell** in **Bash** mode. Upload

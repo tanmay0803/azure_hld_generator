@@ -146,6 +146,17 @@ The CLI enables local model enrichment only with `--enable-ai-enrichment`;
 offline reuse always disables model calls, Azure discovery and telemetry.
 Invalid VNet model summaries are retried up to three times; if validation
 still fails, report generation stops with the VNet position and error reason.
+Infrastructure Hardening includes a Pillow-generated Azure Update Manager
+evidence summary and tables for Azure VMs and Arc-enabled servers: assessments,
+latest retained installations, in-guest maintenance configurations and
+assignments. Azure Resource Graph permissions are required; unavailable sources
+are reported separately from empty results. Successful queries may still be
+partial based on the discovery identity's access. The query timestamp is
+recorded; portal results may differ as data changes. The latest assessment history is
+retained for up to 7 days and installation history for up to 30 days. Dynamic
+scope membership is not evaluated, and no patch-compliance claim is made.
+Offline reuse reports the saved data only; older inventory files without these
+fields show the evidence as unavailable.
 Direct script runs default `MODEL_ENRICHMENT_ENABLED` and
 `FOUNDRY_IMAGE_GENERATION_ENABLED` to `0`; trusted environment-file settings
 may override them. The script sources `ENV_FILE` (default: `.env` in the

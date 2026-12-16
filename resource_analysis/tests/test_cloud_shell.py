@@ -29,9 +29,9 @@ class CloudShellTests(unittest.TestCase):
                 self.assertNotIn(b"\r", data, "CRLF breaks Linux Bash; distribute shell scripts with LF endings")
                 self.assertFalse(data.startswith(b"\xef\xbb\xbf"), "Bash scripts must not have a UTF-8 BOM")
 
-    def run_launcher(self, root, inventory_exit):
+    def run_launcher(self, root, inventory_exit, output=None):
         shutil.copyfile(ROOT / "run_cloud_shell.sh", root / "run_cloud_shell.sh")
-        (root / "resource_groups.resolved.csv").write_text("subscription_id,resource_group\n")
+        (root / "client.resolved.csv").write_text("subscription_id,resource_group\n")
         bin_path = root / "bin"
         venv = root / ".venv" / "bin"
         bin_path.mkdir()
@@ -44,7 +44,7 @@ class CloudShellTests(unittest.TestCase):
                 'echo report >> calls.txt\nprintf "%s\\n" "$@" > arguments.txt\n'
             ),
             root / "run_resource_analysis.sh": (
-                "#!/bin/bash\necho inventory >> calls.txt\n"
+                "#!/bin/bash\necho inventory >> calls.txt\nprintf '%s\\n' \"$@\" > inventory_arguments.txt\n"
                 'exit "$INVENTORY_EXIT"\n'
             ),
         }
@@ -54,8 +54,11 @@ class CloudShellTests(unittest.TestCase):
         environment = os.environ.copy()
         environment["PATH"] = str(bin_path) + os.pathsep + environment["PATH"]
         environment["INVENTORY_EXIT"] = str(inventory_exit)
+        args = [find_bash(), str(root / "run_cloud_shell.sh"), "--days", "30", "--groups", "client.resolved.csv"]
+        if output:
+            args.extend(["--output", output])
         return subprocess.run(
-            [find_bash(), str(root / "run_cloud_shell.sh"), "--days", "30"],
+            args,
             cwd=root, env=environment, capture_output=True, text=True, timeout=30,
         )
 
@@ -74,10 +77,20 @@ class CloudShellTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((root / "calls.txt").read_text().splitlines(), ["inventory", "report"])
             arguments = (root / "arguments.txt").read_text().splitlines()
+            self.assertEqual((root / "inventory_arguments.txt").read_text().strip(), "client.resolved.csv")
+            self.assertEqual(arguments[arguments.index("--groups") + 1], "client.resolved.csv")
             for flag in ("--collect-evidence", "--collect-dependencies", "--collect-usage"):
                 self.assertIn(flag, arguments)
             self.assertEqual(arguments[arguments.index("--days") + 1], "30")
             self.assertTrue(arguments[arguments.index("--output") + 1].startswith("reports/resource_assessment_"))
+
+    def test_explicit_report_path_is_forwarded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = self.run_launcher(root, 0, "batch output/report.xlsx")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            arguments = (root / "arguments.txt").read_text().splitlines()
+            self.assertEqual(arguments[arguments.index("--output") + 1], "batch output/report.xlsx")
 
 
 if __name__ == "__main__":

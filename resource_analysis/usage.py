@@ -42,6 +42,10 @@ METRIC_HEADERS = [
 CONFIG_HEADERS = ["Resource ID", "Check", "State", "Safe configuration evidence", "Interpretation"]
 USAGE_COVERAGE_HEADERS = ["Resource ID / scope", "Source", "State", "Requested start UTC", "Requested end UTC", "Note"]
 LOG_HEADERS = ["Workspace ID", "Table", "Resource ID", "Events returned", "Latest event UTC", "Interpretation"]
+ALERT_CONTACT_HEADERS = [
+    "Resource ID", "Resource type", "Alert rule ID", "Alert state",
+    "Scope match", "Action group ID", "Action group enabled", "Email recipients", "Coverage / interpretation",
+]
 MANUAL_CHECKS = (
     "Confirm owner/business purpose and shared ownership with stakeholders.",
     "Confirm migration cutover, rollback period, replacement service and approvals.",
@@ -66,6 +70,99 @@ def select_fields(value, paths):
         else:
             result[path] = current
     return result
+
+
+def collect_alert_contacts(resources, client):
+    """Map selected-RG alert configuration to resource scopes, not confirmed ownership."""
+    versions = {
+        "microsoft.insights/metricalerts": "2018-03-01",
+        "microsoft.insights/activitylogalerts": "2020-10-01",
+        "microsoft.insights/scheduledqueryrules": "2023-12-01",
+        "microsoft.alertsmanagement/smartdetectoralertrules": "2021-04-01",
+        "microsoft.insights/actiongroups": "2023-01-01",
+    }
+    records = {}
+    coverage = []
+    for resource in resources:
+        kind = resource["resource_type"].casefold()
+        if kind not in versions:
+            continue
+        identifier = resource["resource_id"]
+        try:
+            records[identifier.casefold()] = client.request(
+                identifier, params={"api-version": versions[kind]}
+            )
+            coverage.append([identifier, "Alert / action group configuration", "Available",
+                             "Selected resource group only; access and scope/condition limitations apply."])
+        except ArmError as error:
+            coverage.append([identifier, "Alert / action group configuration", "Unavailable", str(error)])
+    rows = []
+    for alert in resources:
+        kind = alert["resource_type"].casefold()
+        if kind not in versions or kind == "microsoft.insights/actiongroups":
+            continue
+        alert_id = alert["resource_id"]
+        record = records.get(alert_id.casefold())
+        if record is None:
+            continue
+        props = record.get("properties") or {}
+        scopes = props.get("scopes") or props.get("scope") or []
+        if isinstance(scopes, str):
+            scopes = [scopes]
+        if not isinstance(scopes, list):
+            scopes = []
+        scopes = [scope.rstrip("/") for scope in scopes if isinstance(scope, str)]
+        target_types = props.get("targetResourceTypes") or []
+        if not isinstance(target_types, list):
+            target_types = []
+        groups = sorted({
+            reference for reference, path in iter_resource_references(props)
+            if "/providers/microsoft.insights/actiongroups/" in reference.casefold()
+            and "action" in path.casefold()
+        }, key=str.casefold)
+        matches = []
+        for resource in resources:
+            identifier = resource["resource_id"]
+            matching_scopes = [
+                scope for scope in scopes
+                if identifier.casefold() == scope.casefold()
+                or identifier.casefold().startswith(scope.casefold() + "/")
+            ]
+            if target_types and resource["resource_type"].casefold() not in {
+                str(value).casefold() for value in target_types
+            }:
+                continue
+            if matching_scopes:
+                exact = any(identifier.casefold() == scope.casefold() for scope in matching_scopes)
+                matches.append((identifier, resource["resource_type"], "Exact resource" if exact else "Broader scope; potential match"))
+        if not matches:
+            matches = [("", "", "No selected resource scope match")]
+        for group in groups or [""]:
+            group_record = records.get(group.casefold())
+            emails = []
+            if group_record:
+                receivers = (group_record.get("properties") or {}).get("emailReceivers") or []
+                emails = sorted({
+                    item["emailAddress"] for item in receivers
+                    if isinstance(item, dict) and isinstance(item.get("emailAddress"), str)
+                    and item["emailAddress"].strip()
+                })
+            status = (
+                "Action group not present/readable in selected RGs; recipients unknown."
+                if group and group_record is None else
+                "No action group ID returned." if not group else
+                "Email recipients are notification contacts, not verified resource owners."
+            )
+            for identifier, resource_type, scope_match in matches:
+                rows.append([
+                    identifier, resource_type, alert_id,
+                    str(props.get("enabled", props.get("state", "Not returned"))),
+                    scope_match, group,
+                    str((group_record.get("properties") or {}).get("enabled", "Not returned")) if group_record else "Unavailable",
+                    "; ".join(emails),
+                    status + " Scope match does not prove conditions match or that an alert fired.",
+                ])
+    return rows, coverage
 
 
 def summarize_metric(metric, aggregation):
@@ -108,6 +205,12 @@ def collect_usage(resources, client=None, days=90, workspaces=()):
     start_text, end_text = (value.isoformat().replace("+00:00", "Z") for value in (start, end))
     result = {"usage_metrics": [], "configuration": [], "usage_coverage": [], "log_evidence": [],
               "resource_updates": {}, "usage_window_start_utc": start_text, "usage_window_end_utc": end_text}
+    result["alert_contacts"], alert_coverage = collect_alert_contacts(resources, client)
+    for identifier, source, state, note in alert_coverage:
+        coverage_row = [identifier, source, state, start_text, end_text, note]
+        result["usage_coverage"].append(coverage_row)
+        if state != "Available":
+            print(f"WARNING: {identifier}: {source}: {note}", file=sys.stderr)
     seen = set()
 
     def coverage(identifier, source, state, note):

@@ -3,10 +3,12 @@
 import argparse
 import csv
 import json
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 from uuid import UUID
 
 
@@ -15,6 +17,33 @@ ROOT = Path(__file__).resolve().parent
 
 def read_groups(path):
     entries = []
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames and {field.strip().upper() for field in reader.fieldnames} >= {
+            "NAME", "SUBSCRIPTION", "RESOURCE LINK",
+        }:
+            for line_number, row in enumerate(reader, 2):
+                if None in row:
+                    raise ValueError(f"{path} line {line_number}: unexpected extra CSV columns")
+                row = {key.strip().upper(): (value or "").strip() for key, value in row.items()}
+                group = row["NAME"]
+                match = re.search(
+                    r"/subscriptions/([^/]+)/resourcegroups/([^/?#]+)",
+                    unquote(row["RESOURCE LINK"]), re.I,
+                )
+                if not match or not group or match.group(2).casefold() != group.casefold():
+                    raise ValueError(f"{path} line {line_number}: resource link and RG name do not match")
+                try:
+                    subscription_id = str(UUID(match.group(1)))
+                except ValueError as error:
+                    raise ValueError(f"{path} line {line_number}: invalid subscription UUID in resource link") from error
+                entries.append({
+                    "line": line_number, "resource_group": group,
+                    "subscription_id": subscription_id, "subscription_name": row["SUBSCRIPTION"],
+                })
+            if not entries:
+                raise ValueError(f"{path}: no resource groups supplied")
+            return entries
     with path.open(encoding="utf-8-sig", newline="") as stream:
         for line_number, line in enumerate(stream, 1):
             if not line.strip():
@@ -148,7 +177,7 @@ def write_csv(path, headers, rows):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, default=ROOT / "resource_groups.example.csv")
+    parser.add_argument("--input", type=Path, default=ROOT / "Azureresourcegroups 1.csv")
     parser.add_argument("--output", type=Path, default=ROOT / "resource_groups.resolved.csv")
     args = parser.parse_args(argv)
     review_path = args.output.with_suffix(".review.csv")

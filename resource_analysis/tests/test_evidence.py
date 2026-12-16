@@ -85,6 +85,23 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(len(result["backup_jobs"]), 1)
         self.assertTrue(all(row[2] == "Available" for row in result["coverage"]))
 
+    def test_activity_is_collected_for_non_vm_resources(self):
+        resource = {**RESOURCE, "resource_type": "Microsoft.Web/sites", "resource_name": "app"}
+        result = collect_evidence([(SUB, "workload")], [resource], client=FakeClient())
+        self.assertEqual(len(result["resource_activity"]), 2)
+        self.assertEqual(result["activity"], [])
+        self.assertIn("2 resource/child management events", result["resource_updates"][VM.casefold()]["usage_evidence"])
+        self.assertTrue(any(row[1] == "Resource Activity Log" for row in result["coverage"]))
+
+    def test_child_activity_is_assigned_to_most_specific_inventoried_resource(self):
+        child_id = VM + "/extensions/extension"
+        child = {**RESOURCE, "resource_id": child_id, "resource_type": "Microsoft.Compute/virtualMachines/extensions"}
+        result = collect_evidence([(SUB, "workload")], [RESOURCE, child], client=FakeClient())
+        self.assertEqual(len(result["resource_activity"]), 2)
+        self.assertEqual(len(result["activity"]), 1)
+        self.assertIn("1 resource/child management events", result["resource_updates"][VM.casefold()]["usage_evidence"])
+        self.assertIn("1 resource/child management events", result["resource_updates"][child_id.casefold()]["usage_evidence"])
+
     def test_query_failure_is_not_reported_as_no_backup(self):
         result = collect_evidence([(SUB, "workload")], [RESOURCE], client=FakeClient(fail_items=True))
         self.assertIn("coverage incomplete", result["resource_updates"][VM.casefold()]["backup_evidence"])

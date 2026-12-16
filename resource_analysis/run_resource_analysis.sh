@@ -4,7 +4,11 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
-INPUT_FILE="resource_groups.resolved.csv"
+INPUT_FILE="${1:-resource_groups.resolved.csv}"
+if [ "$#" -gt 1 ]; then
+    echo "ERROR: Expected at most one resource-group CSV path." >&2
+    exit 1
+fi
 OUTPUT_FILE="resources.csv"
 ERROR_FILE="resource_analysis_errors.csv"
 

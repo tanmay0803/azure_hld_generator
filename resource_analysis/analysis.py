@@ -400,8 +400,8 @@ def create_report(
         resource_id = resource.get("resource_id", "")
         if collect_usage_live and not resource_id:
             raise ValueError(f"{location}: resource_id is required for usage/configuration collection")
-        if collect_live and resource["resource_type"].casefold() == "microsoft.compute/virtualmachines" and not resource_id:
-            raise ValueError(f"{location}: VM resource_id is required for live evidence")
+        if collect_live and not resource_id:
+            raise ValueError(f"{location}: resource_id is required for live evidence")
         if resource_id:
             match = re.match(r"^/subscriptions/([^/]+)/resourcegroups/([^/]+)/providers/.+", resource_id, re.I)
             if not match or scope_key(
@@ -418,7 +418,7 @@ def create_report(
     usage = None
     if collect_live:
         from evidence import collect_evidence
-        print(f"Collecting read-only VM activity and backup evidence for {days} days...", flush=True)
+        print(f"Collecting read-only resource activity and backup evidence for {days} days...", flush=True)
         evidence = collect_evidence(
             [(key[0], name) for key, name in selected.items()],
             [resource for _, resource, _ in validated], days=days,
@@ -586,8 +586,8 @@ def create_report(
         ("Disposition", "Suggestions are conservative triage, not decommission authorization. Blank reviewer fields require human decisions."),
         ("Shared infrastructure", "Network, monitoring and backup resource types are flagged for migration and dependency review, not proven dependencies."),
         ("Coverage", "An empty RG can mean missing or incomplete export; it is not proof of no resources."),
-        ("Usage and activity", "Supplied usage/activity notes are preserved and optionally enriched with VM activity and supported platform metrics. Missing or zero values are not proof of inactivity."),
-        ("VM Activity Log", "Optional live collection covers management-plane VM/child events for the specified window (90 days by default), not OS logins or workload use. User classification requires token claims; caller is not automatically owner."),
+        ("Usage and activity", "Supplied usage/activity notes are preserved and optionally enriched with resource activity and supported platform metrics. Missing or zero values are not proof of inactivity."),
+        ("Resource Activity Log", "Optional live collection covers management-plane resource/child events for the specified window (90 days by default), not OS logins or workload use. User classification requires token claims; caller is not automatically owner."),
         ("Backup evidence", "Optional live collection searches accessible Recovery Services and Data Protection vaults across selected subscriptions and attempts ASR item discovery. Policies describe configuration, not successful execution. Jobs can have shorter historical coverage. Native app/SQL/storage recovery checks require --collect-usage. External subscriptions and third-party products remain unverified."),
         ("Dependencies", "Optional Azure Resource Graph discovery records configured ARM resource-ID references and parent-child containment for resources visible in the selected subscriptions. It includes network references such as VNet peerings when Azure returns them. It is not runtime traffic or proof of every application-level dependency; unindexed, inaccessible, cross-subscription, and service-specific relationships may be missing. Review Dependency coverage."),
         ("Approval", "Verify current use, migration, shared dependencies, recovery/retention, owner and change approvals before removal."),
@@ -598,6 +598,8 @@ def create_report(
         append_safe(instructions, row)
     if evidence:
         layouts = [
+            ("Resource activity", ["Resource ID", "Event time UTC", "Caller", "Caller type",
+                                   "Operation", "Status", "Event ID", "Correlation ID"], "resource_activity"),
             ("VM activity", ["Resource ID", "Event time UTC", "Caller", "Caller type",
                              "Operation", "Status", "Event ID", "Correlation ID"], "activity"),
             ("Backup items", ["Vault ID", "Source resource ID", "Item name", "Protection state",
@@ -611,7 +613,7 @@ def create_report(
         for name, headers, key in layouts:
             sheet = book.create_sheet(name)
             append_safe(sheet, headers)
-            for row in evidence[key]:
+            for row in evidence.get(key, []):
                 append_safe(sheet, row)
             format_sheet(sheet, [48] * len(headers))
         if "recovery_configuration" in evidence:
@@ -635,18 +637,49 @@ def create_report(
             append_safe(sheet, row)
         format_sheet(sheet, [39, 34, 18, 20, 24, 100])
     if usage:
-        from usage import CONFIG_HEADERS, LOG_HEADERS, METRIC_HEADERS, USAGE_COVERAGE_HEADERS
+        from usage import ALERT_CONTACT_HEADERS, CONFIG_HEADERS, LOG_HEADERS, METRIC_HEADERS, METRICS, USAGE_COVERAGE_HEADERS
         for title, headers, key in (
             ("Usage metrics", METRIC_HEADERS, "usage_metrics"),
             ("Service configuration", CONFIG_HEADERS, "configuration"),
             ("Usage coverage", USAGE_COVERAGE_HEADERS, "usage_coverage"),
             ("Existing log evidence", LOG_HEADERS, "log_evidence"),
+            ("Alert contacts", ALERT_CONTACT_HEADERS, "alert_contacts"),
         ):
             sheet = book.create_sheet(title)
             append_safe(sheet, headers)
-            for row in usage[key]:
+            for row in usage.get(key, []):
                 append_safe(sheet, row)
             format_sheet(sheet, [48] * len(headers))
+        type_sheet = book.create_sheet("Resource type coverage")
+        append_safe(type_sheet, [
+            "Resource type", "Inventory count", "Metric profile",
+            "Resources with available metric data", "Resources without available metric data",
+            "Assessment limitations",
+        ])
+        types = {}
+        available_metrics = {
+            str(row[0]).casefold() for row in usage.get("usage_metrics", [])
+            if row[14] == "Available"
+        }
+        for _, resource, _ in validated:
+            kind = resource["resource_type"]
+            values = types.setdefault(kind.casefold(), {"name": kind, "total": 0, "available": 0})
+            values["total"] += 1
+            values["available"] += resource.get("resource_id", "").casefold() in available_metrics
+        for key, values in sorted(types.items()):
+            append_safe(type_sheet, [
+                values["name"], values["total"], "Implemented" if key in METRICS else "Not implemented",
+                values["available"], values["total"] - values["available"],
+                "Inventory and configured references are best-effort; see resource assessment and usage coverage. "
+                "Available means at least one metric returned data, not full metric coverage or business usage.",
+            ])
+        format_sheet(type_sheet, [50, 20, 24, 35, 40, 100])
+        append_safe(instructions, [
+            "Alert contacts",
+            "Only alert rules and action groups within selected RGs are queried. Email recipients are notification contacts, "
+            "not confirmed owners. Scope matches do not establish rule conditions or alert firing. "
+            "Action groups outside selected RGs and unavailable records have unknown recipients. Protect the workbook and evidence JSON.",
+        ])
         checklist = book.create_sheet("Decision checklist")
         append_safe(checklist, [
             "Subscription ID", "RG", "Resource ID", "Confirmed owner (supplied)",
@@ -697,7 +730,7 @@ def main(argv=None):
     parser.add_argument("--resources", type=Path, default=ROOT / "resources.csv")
     parser.add_argument("--output", type=Path, default=ROOT / "resource_assessment.xlsx")
     parser.add_argument("--collect-evidence", action="store_true",
-                        help="Query VM management activity, Recovery Services/Data Protection backups and ASR using Azure CLI authentication.")
+                        help="Query resource management activity, Recovery Services/Data Protection backups and ASR using Azure CLI authentication.")
     parser.add_argument("--collect-dependencies", action="store_true",
                         help="Discover configured Azure resource references with read-only Azure Resource Graph queries.")
     parser.add_argument("--collect-usage", action="store_true",

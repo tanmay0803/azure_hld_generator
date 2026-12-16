@@ -16,6 +16,28 @@ OTHER = "22222222-2222-4222-8222-222222222222"
 
 
 class ResolveGroupsTests(unittest.TestCase):
+    def test_portal_csv_validates_links_and_deduplicates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "portal.csv"
+            prefix = "NAME,SUBSCRIPTION,LOCATION,RESOURCE LINK\n"
+            link = f"https://portal.azure.com/#resource%2Fsubscriptions%2F{SUB}%2FresourceGroups%2FShared"
+            path.write_text(prefix + f"Shared,Production,east,{link}\nShared,Production,east,{link}\n")
+            entries = read_groups(path)
+            resolved, review = resolve_groups(entries, [
+                {"resource_group": "Shared", "subscription_id": SUB, "subscription_name": "Production"},
+            ], [])
+            self.assertEqual(resolved, [[SUB, "Shared"]])
+            self.assertEqual(review[1][4], "Duplicate; already included")
+            path.write_text(prefix + f"Different,Production,east,{link}\n")
+            with self.assertRaisesRegex(ValueError, "do not match"):
+                read_groups(path)
+            path.write_text(prefix + f"Shared,Production,east,{link.replace(SUB, 'not-a-uuid')}\n")
+            with self.assertRaisesRegex(ValueError, "invalid subscription UUID"):
+                read_groups(path)
+            path.write_text(prefix + f"Shared,Production,east,{link},extra\n")
+            with self.assertRaisesRegex(ValueError, "extra CSV columns"):
+                read_groups(path)
+
     def test_reads_mixed_input_resolves_by_name_and_deduplicates(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "groups.csv"

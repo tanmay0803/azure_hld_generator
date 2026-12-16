@@ -4,15 +4,33 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 usage() {
-    echo "Usage: bash run_cloud_shell.sh [--days 1-90] [--log-workspace WORKSPACE-UUID ...]"
+    echo "Usage: bash run_cloud_shell.sh [--groups PATH] [--output PATH] [--days 1-90] [--log-workspace WORKSPACE-UUID ...]"
     echo "Fresh run: replaces resources.csv, then writes a new report and evidence JSON under reports/."
     echo "Uses resource_groups.resolved.csv and your current Azure CLI login. Azure resources are read-only."
 }
 
 days=90
+groups=resource_groups.resolved.csv
+output=""
 workspaces=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --groups)
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                echo "ERROR: --groups requires a resolved resource-group CSV path." >&2
+                exit 1
+            fi
+            groups="$2"
+            shift 2
+            ;;
+        --output)
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                echo "ERROR: --output requires a new workbook path." >&2
+                exit 1
+            fi
+            output="$2"
+            shift 2
+            ;;
         --days)
             if [ "$#" -lt 2 ] || ! [[ "$2" =~ ^[1-9][0-9]?$ ]] || [ "$2" -gt 90 ]; then
                 echo "ERROR: --days requires a number from 1 to 90." >&2
@@ -47,8 +65,8 @@ for tool in python3 az; do
         exit 1
     fi
 done
-if [ ! -f resource_groups.resolved.csv ]; then
-    echo "ERROR: resource_groups.resolved.csv is missing. Supply or resolve the RG list first." >&2
+if [ ! -f "$groups" ]; then
+    echo "ERROR: $groups is missing. Supply or resolve the RG list first." >&2
     exit 1
 fi
 python3 -c 'from uuid import UUID; import sys; [UUID(value) for value in sys.argv[1:]]' "${workspaces[@]}"
@@ -63,11 +81,13 @@ if ! .venv/bin/python -c 'import openpyxl' >/dev/null 2>&1; then
 fi
 
 echo "[2/3] Collecting fresh inventory (replaces resources.csv)..."
-bash run_resource_analysis.sh
+bash run_resource_analysis.sh "$groups"
 
 echo "[3/3] Collecting read-only evidence and generating the report..."
-output="reports/resource_assessment_$(date -u +%Y%m%d_%H%M%S)_$$.xlsx"
-args=(--groups resource_groups.resolved.csv --resources resources.csv
+if [ -z "$output" ]; then
+    output="reports/resource_assessment_$(date -u +%Y%m%d_%H%M%S)_$$.xlsx"
+fi
+args=(--groups "$groups" --resources resources.csv
       --collect-evidence --collect-dependencies --collect-usage
       --days "$days" --output "$output")
 for workspace in "${workspaces[@]}"; do

@@ -68,7 +68,18 @@ elif args[:2] == ["vmss", "list"] and os.environ.get("AZ_TEST_VMSS"):
 elif args[:2] == ["graph", "query"]:
     query = args[args.index("-q") + 1]
     sid = args[args.index("--subscriptions") + 1] if "--subscriptions" in args else os.environ["AZ_TEST_ONE"]
-    if "\n" in query:
+    update_data = json.loads(os.environ.get("AZ_TEST_UPDATE_DATA", "{}"))
+    update_key = next((key for key, prefix in (
+        ("assessments", "PatchAssessmentResources"),
+        ("installations", "PatchInstallationResources"),
+        ("schedules", "Resources | where type =~ 'microsoft.maintenance/maintenanceconfigurations'"),
+        ("assignments", "MaintenanceResources"),
+    ) if query.startswith(prefix)), None)
+    if update_key and update_data.get(update_key) == "unavailable":
+        sys.exit(1)
+    elif update_key:
+        result = {"data": update_data.get(update_key, [])}
+    elif "\n" in query:
         result = {"data": [{"id": f"/subscriptions/{sid}/providers/Microsoft.Network/virtualNetworks/wrong",
                             "type": "microsoft.network/virtualnetworks"}]}
     elif "'microsoft.compute/disks'" in query or "'microsoft.keyvault/vaults'" in query or "'microsoft.apimanagement/service'" in query:
@@ -89,7 +100,7 @@ print(json.dumps(result), flush=True)
 @unittest.skipUnless(find_bash(), "Bash is required")
 class CliGeneratorTests(unittest.TestCase):
     def run_generator(self, directory, reuse, selected=ONE, hierarchy_available=True, vmss=None,
-                      ai=None, vnet=None, nic=None, ollama_port=None):
+                      ai=None, vnet=None, nic=None, ollama_port=None, update_data=None):
         root = Path(directory)
         bin_dir = root / "bin"
         bin_dir.mkdir()
@@ -140,6 +151,8 @@ class CliGeneratorTests(unittest.TestCase):
             environment["AZ_TEST_NIC"] = json.dumps(nic)
         if ollama_port is not None:
             environment["OLLAMA_PORT"] = str(ollama_port)
+        if update_data is not None:
+            environment["AZ_TEST_UPDATE_DATA"] = json.dumps(update_data)
         (root / ".env").write_text(
             "DISCOVERY_ENABLED=0\n"
             "MODEL_ENRICHMENT_ENABLED=1\n"
@@ -269,7 +282,8 @@ class CliGeneratorTests(unittest.TestCase):
         self.assertIn("Azure As-Is LLD Document", document_text)
         self.assertNotIn("High Level Design Document", document_text)
         self.assertEqual(document.core_properties.title, "Azure As-Is LLD Document")
-        self.assertEqual(len(document.inline_shapes), 9 if hierarchy else 8)
+        update_diagram = root / "temp" / "report.update-manager.png"
+        self.assertEqual(len(document.inline_shapes), (9 if hierarchy else 8) + int(update_diagram.exists()))
         self.assertTrue((root / "temp" / "report.standard-network.png").is_file())
         self.assertEqual((root / "temp" / "report.management-groups-1.png").is_file(), hierarchy)
         self.assertFalse((root / "temp" / "report.dependencies-1.png").exists())
@@ -334,6 +348,70 @@ class CliGeneratorTests(unittest.TestCase):
             ):
                 self.assertEqual(len(resources[key]), 1)
                 self.assertEqual(resources[key][0]["type"], expected_type)
+
+    def test_update_manager_evidence_in_report_and_offline_inventory(self):
+        prefix = f"/subscriptions/{ONE}/resourceGroups/rg/providers"
+        vm = prefix + "/Microsoft.Compute/virtualMachines/vm-one"
+        arc = prefix + "/Microsoft.HybridCompute/machines/arc-one"
+        config = prefix + "/Microsoft.Maintenance/maintenanceConfigurations/monthly"
+        update_data = {
+            "assessments": [{
+                "id": arc + "/patchAssessmentResults/latest",
+                "properties": {"lastModifiedDateTime": "2026-12-01T10:00:00Z",
+                               "availablePatchCountByClassification": {"security": 3}},
+            }],
+            "installations": [{
+                "id": vm + "/patchInstallationResults/run",
+                "properties": {"status": "Succeeded", "installedPatchCount": 2,
+                               "lastModifiedDateTime": "2026-12-02T10:00:00Z"},
+            }],
+            "schedules": [{
+                "id": config, "name": "monthly",
+                "properties": {"maintenanceWindow": {"recurEvery": "Month", "timeZone": "UTC"}},
+            }],
+            "assignments": [{
+                "id": vm + "/providers/Microsoft.Maintenance/configurationAssignments/monthly",
+                "name": "monthly", "properties": {"resourceId": vm, "maintenanceConfigurationId": config},
+            }],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = self.run_generator(directory, "0", update_data=update_data)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            document = Document(root / "temp" / "report.docx")
+            text = "\n".join(p.text for p in document.paragraphs)
+            cells = "\n".join(cell.text for table in document.tables for row in table.rows for cell in row.cells)
+            for value in ("Azure Update Manager", "Latest update assessments", "Maintenance assignments"):
+                self.assertIn(value, text)
+            for value in ("arc-one", "Azure Arc", "vm-one", "Succeeded", "monthly", "InGuestPatch"):
+                self.assertIn(value, cells)
+            self.assertTrue((root / "temp" / "report.update-manager.png").is_file())
+            inventory = json.loads((root / "temp" / "inventory.json").read_text())
+            self.assertEqual(inventory["subscriptions"][0]["inventory"]["update_manager"]["assessments"]["status"], "Collected")
+            with tempfile.TemporaryDirectory() as offline_directory:
+                offline = Path(offline_directory)
+                (offline / "temp").mkdir()
+                (offline / "temp" / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
+                offline_result = self.run_generator(offline_directory, "1")
+                self.assertEqual(offline_result.returncode, 0, offline_result.stdout + offline_result.stderr)
+                offline_document = Document(offline / "temp" / "report.docx")
+                offline_cells = "\n".join(cell.text for table in offline_document.tables for row in table.rows for cell in row.cells)
+                self.assertIn("arc-one", offline_cells)
+                self.assertTrue((offline / "temp" / "report.update-manager.png").is_file())
+                self.assertFalse((offline / "az.log").exists())
+
+    def test_update_manager_query_failure_is_reported_as_unavailable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = self.run_generator(directory, "0", update_data={"installations": "unavailable"})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("evidence is unavailable", result.stderr)
+            inventory = json.loads((root / "temp" / "inventory.json").read_text())
+            section = inventory["subscriptions"][0]["inventory"]["update_manager"]["installations"]
+            self.assertEqual(section["status"], "Unavailable")
+            document = Document(root / "temp" / "report.docx")
+            rows = [[cell.text for cell in row.cells] for table in document.tables for row in table.rows]
+            self.assertTrue(any(row[:3] == ["Chosen subscription", "Installations", "Unavailable"] for row in rows))
 
     def test_reuses_inventory_and_overrides_env_selection(self):
         with tempfile.TemporaryDirectory() as directory:
